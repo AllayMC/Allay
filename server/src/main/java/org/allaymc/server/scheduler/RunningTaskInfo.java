@@ -80,6 +80,16 @@ public final class RunningTaskInfo {
     }
 
     /**
+     * Atomically transitions {@code cancelled} from {@code false} to {@code true},
+     * returning {@code true} only for the caller that won cancellation ownership.
+     *
+     * @return {@code true} if this call marked the task cancelled; {@code false} if already cancelled
+     */
+    public boolean markCancelled() {
+        return this.cancelled.compareAndSet(false, true);
+    }
+
+    /**
      * Returns whether the scheduler currently marks this callback as running.
      */
     public boolean isRunning() {

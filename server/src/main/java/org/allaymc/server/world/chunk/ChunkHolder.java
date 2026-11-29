@@ -2,7 +2,6 @@ package org.allaymc.server.world.chunk;
 
 import com.google.common.base.Preconditions;
 import lombok.Getter;
-import lombok.Setter;
 import lombok.extern.slf4j.Slf4j;
 import org.allaymc.api.annotation.NotThreadSafe;
 import org.allaymc.api.eventbus.event.world.ChunkLoadEvent;
@@ -14,30 +13,34 @@ import org.allaymc.api.world.chunk.ChunkState;
 import org.allaymc.api.world.generator.WorldGenerator;
 import org.allaymc.api.world.storage.WorldStorage;
 import org.allaymc.server.AllayServer;
+import org.allaymc.server.concurrent.ThreadGuard;
 import org.allaymc.server.world.generator.ChunkPyramid;
 import org.allaymc.server.world.generator.ChunkStep;
 import org.allaymc.server.world.manager.AllayChunkManager;
 
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 import java.util.function.Predicate;
 
 /**
- * {@code ChunkHolder} coordinates
- * a chunk's storage read, generation stages, residency countdown,
- * and eventual unload within its dimension. The holder uses a logical busy flag
- * to prevent normal ticks from starting overlapping work, while asynchronous
- * callbacks publish the read result or finish a generation step.
+ * {@code ChunkHolder} coordinates a chunk's storage read, generation stages,
+ * residency countdown, and eventual unload within its dimension.
+ * External callers may raise {@code targetState} or zero {@code removeCountDown}
+ * atomically from any thread, while holder ticks and all asynchronous read,
+ * generation, and write completion callbacks execute serialized on the chunk
+ * manager's {@code completionMailbox} under {@link ThreadGuard}.
  *
  * <p>
- * Generation requests only raise the target stage. A step first requests
- * neighboring dependencies and marks its write region busy, then runs on the
- * compute executor. Removal instead marks the holder busy and waits for the
- * storage write future before completing its unload future and removing the
- * holder. These flags are not synchronization primitives: this type remains
- * non-thread-safe, failures can leave completion pending, and logged generation
- * failures currently still advance the stage.
+ * A generation step reserves neighboring dependencies and marks its write
+ * region busy on the dimension context before dispatching work to the compute
+ * executor; completion returns through {@code completionMailbox} to advance
+ * {@link ChunkState}, fire {@link ChunkLoadEvent} on the dimension context, and
+ * release regional reservations in a {@code finally} block. Unloading similarly
+ * completes {@code unloadFuture} and removes the holder on the dimension
+ * context even when the backing storage write fails exceptionally.
  *
  * @author daoge_cmd
  */
@@ -80,45 +83,40 @@ public final class ChunkHolder {
     @Getter
     private final CompletableFuture<Chunk> loadFuture;
     /**
-     * {@code unloadFuture} completes after successful storage-future completion.
-     * Exceptional writes leave this shared future pending because no recovery
-     * continuation completes it.
+     * {@code unloadFuture} completes on the dimension mailbox after the unload
+     * storage write finishes, including logged exceptional write completions.
      */
     @Getter
     private final CompletableFuture<Void> unloadFuture;
     /**
-     * {@code chunk} holds the shared chunk, initially {@code null}. The storage
-     * read callback publishes its result or an empty fallback here.
+     * {@code chunk} holds the shared chunk reference, initially {@code null},
+     * published as {@code volatile} when the read completion runs on the
+     * dimension mailbox.
      */
     @Getter
-    private Chunk chunk;
+    private volatile Chunk chunk;
     /**
-     * {@code locked} gates holder work with a logical busy flag. This field
-     * supplies neither volatile publication nor mutual exclusion for concurrent
-     * callers.
+     * {@code locked} gates overlapping holder work on the dimension context
+     * and publishes busy state to concurrent availability readers.
      */
-    private boolean locked;
+    private volatile boolean locked;
     /**
-     * {@code targetState} holds the highest requested generation stage, or
-     * {@code null} before a request. Later requests cannot lower an existing
-     * target.
+     * {@code targetState} holds the highest requested generation stage,
+     * monotonically raised across concurrent load callers.
      */
-    private ChunkState targetState;
+    private final AtomicReference<ChunkState> targetState = new AtomicReference<>();
     /**
-     * {@code removeCountDown} counts remaining idle ticks before removal. Zero
-     * forces unloading on the next unlocked holder tick regardless of loader
-     * membership.
+     * {@code removeCountDown} counts remaining idle ticks before removal;
+     * setting zero requests unloading on the next unlocked holder tick.
      */
-    @Setter
-    private int removeCountDown;
+    private final AtomicInteger removeCountDown;
 
     /**
-     * Creates a holder and marks it busy until the supplied storage read
-     * completes. A failed read is logged and replaced with an empty {@code FULL} chunk,
-     * so downstream load completion can succeed despite lost stored content. A
-     * {@code FULL} result runs load hooks before releasing the busy flag; less complete
-     * results await generation ticks. The callback runs in the future's
-     * completion context, and an uncaught hook failure can prevent unlocking.
+     * Creates a holder marked busy until {@code chunkReadFuture} completes on
+     * the chunk manager's {@code completionMailbox}. Failed reads fall back to
+     * an empty {@code FULL} void chunk, {@code FULL} results invoke load hooks
+     * and {@link ChunkLoadEvent} on the dimension context, and {@code locked}
+     * always releases in {@code finally}.
      */
     public ChunkHolder(AllayChunkManager chunkManager, int x, int z, CompletableFuture<Chunk> chunkReadFuture) {
         this.chunkManager = chunkManager;
@@ -129,25 +127,28 @@ public final class ChunkHolder {
         this.z = z;
         this.loadFuture = new CompletableFuture<>();
         this.unloadFuture = new CompletableFuture<>();
-        this.removeCountDown = AllayServer.getSettings().worldSettings().removeUnusedProtoChunkCycle();
-        // Hold the logical busy flag across the asynchronous read so normal ticks
-        // do not inspect an unassigned chunk or begin generation before publication.
-        this.lock();
-        chunkReadFuture.whenComplete((c, t) -> {
-            if (t != null) {
-                log.error("Error while loading chunk ({},{}) !", x, z, t);
-                // A failed read becomes an empty FULL chunk rather than an
-                // exceptional load future; later saves can therefore persist
-                // this replacement content.
-                this.chunk = AllayUnsafeChunk.builder().voidChunk(x, z, this.dimension.getDimensionType()).toSafeChunk();
-            } else {
-                this.chunk = c;
+        this.removeCountDown = new AtomicInteger(AllayServer.getSettings().worldSettings().removeUnusedProtoChunkCycle());
+        // Reserve the busy flag before publishing the holder or attaching its
+        // mailbox continuation so ticks never inspect an unassigned chunk.
+        this.locked = true;
+        chunkReadFuture.whenCompleteAsync((c, t) -> {
+            try {
+                if (t != null) {
+                    log.error("Error while loading chunk ({},{}) !", x, z, t);
+                    // A failed read becomes an empty FULL chunk rather than an
+                    // exceptional load future; later saves can therefore persist
+                    // this replacement content.
+                    this.chunk = AllayUnsafeChunk.builder().voidChunk(x, z, this.dimension.getDimensionType()).toSafeChunk();
+                } else {
+                    this.chunk = c;
+                }
+                if (this.chunk.getState() == ChunkState.FULL) {
+                    onChunkLoad();
+                }
+            } finally {
+                this.unlock();
             }
-            if (this.chunk.getState() == ChunkState.FULL) {
-                onChunkLoad();
-            }
-            this.unlock();
-        });
+        }, chunkManager.getCompletionMailbox());
     }
 
     /**
@@ -200,7 +201,8 @@ public final class ChunkHolder {
      * the current stage require no further step.
      */
     private boolean shouldUpdate() {
-        return this.targetState != null && getCurrentState().isBefore(this.targetState);
+        var target = this.targetState.get();
+        return target != null && getCurrentState().isBefore(target);
     }
 
     /**
@@ -208,38 +210,40 @@ public final class ChunkHolder {
      * value.
      */
     private boolean isUnloading() {
-        return this.removeCountDown == 0;
+        return this.removeCountDown.get() == 0;
     }
 
     /**
-     * Raises the requested generation stage without lowering an existing
-     * target. The caller supplies a non-{@code null} state; setting the target
-     * schedules no executor work until a later unlocked tick.
+     * Updates the remaining idle-tick countdown before unloading; passing zero
+     * requests unloading on the next unlocked holder tick from any thread.
+     *
+     * @param countDown remaining idle ticks, or {@code 0} for immediate unload
+     */
+    public void setRemoveCountDown(int countDown) {
+        this.removeCountDown.set(countDown);
+    }
+
+    /**
+     * Atomically raises the requested generation stage without lowering an
+     * existing target. Setting the target is safe from any thread and schedules
+     * executor work on the next unlocked holder tick.
      */
     public void setTargetState(ChunkState state) {
-        if (this.targetState != null && this.targetState.isAfter(state)) {
-            return;
-        }
-
-        this.targetState = state;
+        this.targetState.accumulateAndGet(
+                Preconditions.checkNotNull(state, "state"),
+                (current, requested) -> current != null && current.isAfter(requested) ? current : requested
+        );
     }
 
     /**
      * Advances removal or generation when no outstanding work holds the busy
-     * flag. Removal takes precedence, cancels an unfinished proto load, invokes
-     * full-chunk unload hooks when applicable, and always requests a storage
-     * write. Only successful write-future completion removes the holder and
-     * completes its unload future; an exceptional write leaves those steps
-     * pending.
-     *
-     * <p>
-     * Generation waits for requested neighbor stages and an available write
-     * region before dispatching its task. Task failures are logged and
-     * converted to normal completion, so the next stage is published even after
-     * failure. {@code FULL} completion runs load hooks before releasing regional busy
-     * flags, and uncaught completion-hook failures can leave those flags set.
+     * flag inside the dimension confinement context. Both unload writes and
+     * compute generation steps marshal their completion handlers back through
+     * {@code completionMailbox} so holder state, regional busy flags, and load
+     * events remain strictly single-writer serialized.
      */
     public void tick() {
+        ThreadGuard.ensureDimensionContext(dimension, "ChunkHolder.tick");
         if (isLocked()) {
             // The logical busy flag covers reads, generation, and unload writes;
             // starting another phase here would overlap their use of the held chunk.
@@ -248,8 +252,8 @@ public final class ChunkHolder {
 
         if (updateRemoveCountDown()) {
             // Removal reserves this holder before hooks run. Its finally block
-            // submits persistence even when hooks fail, and only successful
-            // storage completion releases the reservation.
+            // submits persistence even when hooks fail, and mailbox completion
+            // always releases the holder and completes unloadFuture.
             lock();
             try {
                 if (isFullChunk()) {
@@ -264,14 +268,16 @@ public final class ChunkHolder {
             } catch (Throwable t) {
                 log.error("Error while trying to unload chunk ({}, {}) !", this.x, this.z, t);
             } finally {
-                // The storage future gates holder removal; backends completing
-                // on batch admission can release this holder before bytes are
-                // written, and exceptional completion has no recovery handler.
-                worldStorage.writeChunk(this.chunk).thenRun(() -> {
+                // Marshal storage completion back onto completionMailbox and handle
+                // write errors so unloadFuture and holder cleanup never hang forever.
+                worldStorage.writeChunk(this.chunk).whenCompleteAsync(($, t) -> {
+                    if (t != null) {
+                        log.error("Error while saving unloaded chunk ({}, {}) !", this.x, this.z, t);
+                    }
                     this.unloadFuture.complete(null);
                     this.chunkManager.removeChunkHolder(this.x, this.z);
                     unlock();
-                });
+                }, this.chunkManager.getCompletionMailbox());
             }
         }
 
@@ -282,9 +288,8 @@ public final class ChunkHolder {
         var nextState = chunk.getState().getNext();
         var step = ChunkPyramid.PYRAMID.getStepTo(nextState);
         if (checkDependencies(step) && lock(this.x, this.z, step.getWriteRange())) {
-            // The dependency and region checks precede executor dispatch.
-            // Keeping the region busy through completion prevents subsequent
-            // holder ticks from scheduling conflicting generation steps.
+            // Dispatch generation on the compute pool while marshaling state
+            // publication, load events, and regional unlocking onto completionMailbox.
             CompletableFuture.runAsync(() -> step.getTask().doWork(
                     this.worldGenerator,
                     this.chunk.toUnsafeChunk(),
@@ -292,20 +297,19 @@ public final class ChunkHolder {
                     // missing data is an invariant failure, not a reason to create a new
                     // dependency during the running generation task.
                     (x, z) -> Preconditions.checkNotNull(this.chunkManager.getChunkHolder(x, z).getChunk())
-            ), Server.getInstance().getComputeThreadPool()).exceptionally(t -> {
-                // Converting this task failure to normal completion
-                // deliberately reaches the following stage publication path;
-                // the current implementation does not retry or roll back
-                // partial generation.
-                log.error("Error while process chunk task in chunk ({},{}) from state {} to state {}!", this.x, this.z, chunk.getState(), nextState, t);
-                return null;
-            }).thenRun(() -> {
-                ((AllayUnsafeChunk) chunk.toUnsafeChunk()).setState(nextState);
-                if (nextState == ChunkState.FULL) {
-                    onChunkLoad();
+            ), Server.getInstance().getComputeThreadPool()).whenCompleteAsync(($, t) -> {
+                try {
+                    if (t != null) {
+                        log.error("Error while process chunk task in chunk ({},{}) from state {} to state {}!", this.x, this.z, chunk.getState(), nextState, t);
+                    }
+                    ((AllayUnsafeChunk) chunk.toUnsafeChunk()).setState(nextState);
+                    if (nextState == ChunkState.FULL) {
+                        onChunkLoad();
+                    }
+                } finally {
+                    unlock(this.x, this.z, step.getWriteRange());
                 }
-                unlock(this.x, this.z, step.getWriteRange());
-            });
+            }, this.chunkManager.getCompletionMailbox());
         }
     }
 
@@ -340,7 +344,7 @@ public final class ChunkHolder {
      * not clamp negative values.
      */
     private boolean updateRemoveCountDown() {
-        if (this.removeCountDown == 0) {
+        if (this.removeCountDown.get() == 0) {
             // Zero takes precedence over current usage so an explicit unload request
             // is not silently extended by a loader still attached to the chunk.
             return true;
@@ -349,15 +353,13 @@ public final class ChunkHolder {
         if (isUsed()) {
             // Generation state selects the retention period, allowing proto dependencies
             // and fully usable chunks to keep different idle lifetimes after use ends.
-            this.removeCountDown = isFullChunk() ?
+            this.removeCountDown.set(isFullChunk() ?
                     AllayServer.getSettings().worldSettings().removeUnusedFullChunkCycle() :
-                    AllayServer.getSettings().worldSettings().removeUnusedProtoChunkCycle();
+                    AllayServer.getSettings().worldSettings().removeUnusedProtoChunkCycle());
             return false;
         } else {
-            this.removeCountDown--;
+            return this.removeCountDown.decrementAndGet() == 0;
         }
-
-        return this.removeCountDown == 0;
     }
 
     /**

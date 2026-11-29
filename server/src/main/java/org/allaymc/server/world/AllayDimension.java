@@ -31,6 +31,8 @@ import org.allaymc.api.world.dimension.DimensionTypes;
 import org.allaymc.api.world.generator.WorldGenerator;
 import org.allaymc.api.world.particle.BlockBreakParticle;
 import org.allaymc.api.world.poi.PoiType;
+import org.allaymc.server.concurrent.Mailbox;
+import org.allaymc.server.concurrent.ThreadGuard;
 import org.allaymc.server.network.processor.login.SetLocalPlayerAsInitializedPacketProcessor;
 import org.allaymc.server.scheduler.AllayScheduler;
 import org.allaymc.server.world.chunk.AllayUnsafeChunk;
@@ -53,21 +55,20 @@ import static org.allaymc.api.block.type.BlockTypes.*;
 /**
  * {@code AllayDimension} coordinates spatial simulation, player membership,
  * block changes, and manager lifecycle for one world dimension. Its chunk,
- * entity, block update, scheduler, and light components operate on the same
- * dimension identity. World execution serializes dimension ticks with idle
- * entity processing, while the light engine can continue its separate queued
- * calculations. Player membership and chunk loading requests are established
- * separately from queued entity admission, so a player-set entry does not
- * itself prove that entity addition has completed.
+ * entity, block update, scheduler, and light components operate under a
+ * single-writer {@link Mailbox} execution boundary guarded by
+ * {@link ThreadGuard}. Cross-thread requests such as player admission,
+ * departure, and asynchronous chunk completion enter {@code mailbox} so
+ * dimension membership, chunk loaders, and entity registration stay serialized
+ * with dimension ticks and world idle drains.
  *
  * <p>
  * Block replacement dispatches its event before mutation and runs replacement
  * behavior before placement behavior to avoid retaining an incompatible block
  * entity. Main-layer changes update the point-of-interest index after the
- * block write. Shutdown first rejects new light updates, then batches chunk
- * cleanup before entity cleanup so chunk-unload callbacks can still reach the
- * entity manager. These sequences have no encompassing rollback, and a later
- * exception can leave earlier state changes applied.
+ * block write. Shutdown cancels and joins light calculation workers first,
+ * then batches chunk cleanup, closes {@code mailbox}, and flushes entity
+ * cleanup so unload callbacks finish before world storage closes.
  *
  * @author daoge_cmd | Cool_Loong
  */
@@ -114,13 +115,23 @@ public class AllayDimension implements Dimension {
     protected final Scheduler scheduler;
     /**
      * {@code lightEngine} uses separate calculation workers when enabled;
-     * shutdown requests its stop before chunk cleanup sends further light
-     * updates.
+     * shutdown cancels and joins them before chunk cleanup closes storage.
      */
     protected final AllayLightEngine lightEngine;
+    /**
+     * {@code mailbox} serializes cross-thread dimension requests and
+     * asynchronous chunk completion callbacks onto this dimension's context.
+     */
+    protected final Mailbox mailbox;
+    /**
+     * {@code activeThread} identifies the thread currently executing this
+     * dimension's tick, idle drain, or shutdown sequence, or {@code null}
+     * between passes.
+     */
+    protected volatile Thread activeThread;
     // players and primitiveShapes determine shape viewer registration together.
-    // Their concurrent sets support separate membership operations, but changes
-    // spanning both sets and viewer callbacks are not one atomic transition.
+    // Their concurrent sets support separate membership operations, while
+    // addPlayer and removePlayer funnel transitions through mailbox.
     /**
      * Controllers currently associated with this dimension.
      */
@@ -131,15 +142,17 @@ public class AllayDimension implements Dimension {
     protected final Set<PrimitiveShape> primitiveShapes;
 
     /**
-     * Creates managers and binds a generator to the supplied dimension
-     * identity. The generator attachment occurs after component setup, and
-     * {@code enableLightCalculation} selects either queued calculation or a
-     * constant full-light engine; callers start workers separately.
+     * Creates managers, initializes the single-writer {@code mailbox}, and
+     * binds a generator to the supplied dimension identity. The generator
+     * attachment occurs after component setup, and {@code enableLightCalculation}
+     * selects either queued calculation or a constant full-light engine;
+     * callers start workers separately.
      */
     public AllayDimension(AllayWorld world, WorldGenerator worldGenerator, DimensionType dimensionType, boolean enableLightCalculation, boolean useVirtualThread) {
         this.world = world;
         this.dimensionType = dimensionType;
         this.worldGenerator = worldGenerator;
+        this.mailbox = new Mailbox("Dimension #" + world.getName() + ":" + dimensionType.getIdentifier(), world::wakeUp);
         this.chunkManager = new AllayChunkManager(this, worldGenerator, world.getWorldStorage());
         this.entityManager = new AllayEntityManager(this, world.getWorldStorage());
         this.blockUpdateManager = new AllayBlockUpdateManager(this);
@@ -152,67 +165,90 @@ public class AllayDimension implements Dimension {
 
     /**
      * Starts this dimension's light engine calculation workers when
-     * calculation is enabled. Callers invoke this lifecycle hook once because
-     * the calculating engine does not guard against starting multiple
-     * consumers for its queues.
+     * calculation is enabled.
      */
     public void startTick() {
         this.lightEngine.startTick();
     }
 
     /**
-     * Advances lightning, scheduled tasks, entities, chunks, and block updates
-     * in order. The owning world serializes this operation with idle lifecycle
-     * processing; loaded chunks then send accumulated block updates before
-     * performing queued chunk tasks.
+     * Executes {@code action} with {@code activeThread} and {@link ThreadGuard}
+     * bound to this dimension so confinement checks recognize exclusive access
+     * across both sequential and parallel dimension execution.
      */
-    public void tick(long currentTick) {
-        tickLightning();
-        this.scheduler.tick();
-        this.entityManager.tick(currentTick);
-        this.chunkManager.tick(currentTick);
-        this.blockUpdateManager.tick();
-        this.chunkManager.forEachLoadedChunks(c -> {
-            var chunk = (AllayUnsafeChunk) c.toUnsafeChunk();
-            chunk.sendBlockUpdates();
-            chunk.performChunkTasks();
+    public void runInDimensionContext(Runnable action) {
+        Thread previous = this.activeThread;
+        this.activeThread = Thread.currentThread();
+        try {
+            ThreadGuard.runWithDimension(this, action);
+        } finally {
+            this.activeThread = previous;
+        }
+    }
+
+    /**
+     * Drains {@code mailbox} and queued entity lifecycle requests while the
+     * owning world is parked between ticks.
+     */
+    public void idle() {
+        runInDimensionContext(() -> {
+            this.mailbox.drainAll();
+            this.entityManager.idle();
         });
     }
 
     /**
-     * Stops scheduling and requests light engine shutdown before unloading
-     * managed data. The owning world calls this operation after dimension
-     * ticking has stopped, so direct cleanup does not overlap its normal
-     * manager ticks. Lighting shutdown is a stop request and does not join
-     * calculation workers.
-     *
-     * <p>
-     * Chunk cleanup precedes entity cleanup because chunk-unload callbacks
-     * enqueue entity-related storage work. Both phases run inside the storage
-     * backend's batch hooks, with flushing attempted from {@code finally} even
-     * if cleanup fails. Backend batching determines actual write behavior;
-     * this method provides no rollback after partial cleanup or a failed
-     * flush.
+     * Drains {@code mailbox}, then advances lightning, scheduled tasks,
+     * entities, chunks, and block updates in order inside this dimension's
+     * confinement scope. Loaded chunks then send accumulated block updates
+     * before performing queued chunk tasks.
+     */
+    public void tick(long currentTick) {
+        runInDimensionContext(() -> {
+            this.mailbox.drainAll();
+            tickLightning();
+            this.scheduler.tick();
+            this.entityManager.tick(currentTick);
+            this.chunkManager.tick(currentTick);
+            this.blockUpdateManager.tick();
+            this.chunkManager.forEachLoadedChunks(c -> {
+                var chunk = (AllayUnsafeChunk) c.toUnsafeChunk();
+                chunk.sendBlockUpdates();
+                chunk.performChunkTasks();
+            });
+        });
+    }
+
+    /**
+     * Stops scheduling, cancels and joins light calculation workers, and
+     * unloads managed chunks and entities inside this dimension's confinement
+     * scope. Chunk cleanup runs before entity cleanup inside the storage
+     * backend's batch interval so chunk-unload hooks can still submit entity
+     * persistence work before {@code mailbox} closes and flushes.
      */
     public void shutdown() {
-        this.scheduler.shutdown();
-        // Reject new light update requests before chunk unload hooks run, because
-        // those hooks otherwise enqueue recalculation for data this dimension
-        // is releasing during shutdown.
-        this.lightEngine.shutdown();
-        // Keep chunk and entity cleanup inside the backend batch interval. The
-        // finally block attempts its flush after either phase fails, preserving
-        // submissions already admitted by the storage implementation.
-        world.getWorldStorage().startBatchWrite();
-        try {
-            this.chunkManager.shutdown();
-            // Chunk unload hooks queue entity persistence checks. Shut down the
-            // entity manager afterward so its queue drain can include those
-            // requests before the backend batch is flushed.
-            this.entityManager.shutdown();
-        } finally {
-            world.getWorldStorage().flushBatchWrite();
-        }
+        runInDimensionContext(() -> {
+            this.mailbox.drainAll();
+            this.scheduler.shutdown();
+            // Stop and join light workers before chunk unload hooks run so background
+            // propagation cannot touch nibble arrays or storage during teardown.
+            this.lightEngine.shutdown();
+            // Keep chunk and entity cleanup inside the backend batch interval. The
+            // finally block attempts its flush after either phase fails, preserving
+            // submissions already admitted by the storage implementation.
+            world.getWorldStorage().startBatchWrite();
+            try {
+                this.chunkManager.shutdown();
+                this.mailbox.close();
+                this.mailbox.drainAll();
+                // Chunk unload hooks queue entity persistence checks. Shut down the
+                // entity manager afterward so its queue drain can include those
+                // requests before the backend batch is flushed.
+                this.entityManager.shutdown();
+            } finally {
+                world.getWorldStorage().flushBatchWrite();
+            }
+        });
     }
 
     /**
@@ -227,20 +263,20 @@ public class AllayDimension implements Dimension {
     }
 
     /**
-     * Associates a player, installs its chunk loader, and requests queued
-     * entity addition. The controlled entity must exist before this operation.
-     * The supplied callback is passed to the entity manager and runs only if
-     * its accepted queued addition reaches the callback.
-     *
-     * <p>
-     * The player set and chunk loader are changed before entity admission
-     * completes, with no compensation if that request is rejected or later
-     * fails. Primitive shapes are sent immediately only for an {@code IN_GAME}
-     * client; login completion performs the corresponding presentation for
-     * joining players.
+     * Associates a player, installs its chunk loader, and requests entity
+     * addition inside this dimension's single-writer context. Off-thread
+     * callers such as login handlers or cross-world transfers defer the entire
+     * sequence to {@code mailbox} so {@code players}, {@code chunkManager}, and
+     * {@code entityManager} change without racing dimension ticks.
      */
     public void addPlayer(Player player, Runnable runnable) {
         var entity = Preconditions.checkNotNull(player.getControlledEntity());
+        if (!ThreadGuard.isInDimensionContext(this)) {
+            // Marshal off-thread player admission onto mailbox so non-concurrent
+            // chunk-loader maps and entity admission transition on the owner thread.
+            this.mailbox.execute(() -> addPlayer(player, runnable));
+            return;
+        }
         this.players.add(player);
         this.chunkManager.addChunkLoader(entity);
         this.entityManager.addEntity(entity, runnable);
@@ -277,20 +313,22 @@ public class AllayDimension implements Dimension {
     }
 
     /**
-     * Removes player membership and its chunk loader while arranging entity
-     * cleanup. A spawned entity uses the manager's deferred removal and
-     * callback path; an already unspawned entity invokes the callback directly
-     * after membership cleanup. Callers provide an existing controlled entity
-     * and respect dimension execution ordering.
-     *
-     * <p>
-     * The direct path supports respawn transitions where death has already
-     * unloaded the old entity. Rejected deferred removal does not guarantee
-     * callback invocation, and failures do not restore player membership,
-     * loader state, or shape registrations already changed by this sequence.
+     * Removes player membership, detaches its chunk loader, and arranges entity
+     * cleanup inside this dimension's single-writer context. Off-thread callers
+     * such as network disconnect handlers enqueue this sequence onto
+     * {@code mailbox}; when {@code mailbox} is already closed during teardown,
+     * {@code runnable} still runs so completion callbacks are not stranded.
      */
     public void removePlayer(Player player, Runnable runnable) {
         var entity = Preconditions.checkNotNull(player.getControlledEntity());
+        if (!ThreadGuard.isInDimensionContext(this)) {
+            // Marshal off-thread removal onto mailbox so chunkLoaders mutation and
+            // entity detachment remain serialized with active dimension ticks.
+            if (!this.mailbox.tryExecute(() -> removePlayer(player, runnable))) {
+                runnable.run();
+            }
+            return;
+        }
         if (entity.isSpawned()) {
             // Respawn can reach this method after death already unloaded the entity.
             // Only a still-spawned entity needs deferred removal through the

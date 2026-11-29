@@ -2,7 +2,6 @@ package org.allaymc.server.world.chunk;
 
 import com.google.common.base.Preconditions;
 import com.google.common.collect.Sets;
-import io.netty.util.internal.PlatformDependent;
 import lombok.Getter;
 import lombok.Setter;
 import lombok.extern.slf4j.Slf4j;
@@ -28,6 +27,7 @@ import org.allaymc.api.world.storage.WorldStorage;
 import org.allaymc.server.AllayServer;
 import org.allaymc.server.blockentity.component.BlockEntityBaseComponentImpl;
 import org.allaymc.server.blockentity.impl.BlockEntityImpl;
+import org.allaymc.server.concurrent.Channel;
 import org.allaymc.server.world.light.AllayLightEngine;
 import org.allaymc.server.world.manager.AllayEntityManager;
 import org.jctools.maps.NonBlockingHashMap;
@@ -120,23 +120,23 @@ public class AllayUnsafeChunk implements UnsafeChunk {
      */
     protected final Set<ChunkLoader> chunkLoaders;
     /**
-     * {@code blockUpdates} queues primary-layer notifications concurrently.
+     * {@code blockUpdates} buffers primary-layer notifications concurrently.
      * {@code sendBlockUpdates()} drains notifications for actual players or
      * clears them when no loaders remain.
      */
-    protected final Queue<WorldViewer.BlockUpdate> blockUpdates;
+    protected final Channel<WorldViewer.BlockUpdate> blockUpdates;
     /**
-     * {@code extraBlockUpdates} queues secondary-layer notifications concurrently.
-     * {@code sendBlockUpdates()} drains both layer queues together or clears
+     * {@code extraBlockUpdates} buffers secondary-layer notifications concurrently.
+     * {@code sendBlockUpdates()} drains both layer channels together or clears
      * them when no loaders remain.
      */
-    protected final Queue<WorldViewer.BlockUpdate> extraBlockUpdates;
+    protected final Channel<WorldViewer.BlockUpdate> extraBlockUpdates;
     /**
      * {@code chunkTaskQueue} accepts deferred tasks concurrently.
-     * {@code performChunkTasks()} drains the queue or clears pending tasks
+     * {@code performChunkTasks()} drains the channel or clears pending tasks
      * when no loaders remain.
      */
-    protected final Queue<Runnable> chunkTaskQueue;
+    protected final Channel<Runnable> chunkTaskQueue;
     /**
      * {@code safeChunk} caches the single safe wrapper over this chunk's shared
      * mutable state. Coordinated callers reuse its palette lock domain.
@@ -199,9 +199,9 @@ public class AllayUnsafeChunk implements UnsafeChunk {
         this.poiEntries = poiEntries;
         this.heightMapDirtyFlags = new ChunkBitMap();
         this.chunkLoaders = Sets.newConcurrentHashSet();
-        this.blockUpdates = PlatformDependent.newMpscQueue();
-        this.extraBlockUpdates = PlatformDependent.newMpscQueue();
-        this.chunkTaskQueue = PlatformDependent.newMpscQueue();
+        this.blockUpdates = Channel.unbounded();
+        this.extraBlockUpdates = Channel.unbounded();
+        this.chunkTaskQueue = Channel.unbounded();
         this.safeChunk = new AllayChunk(this);
     }
 
@@ -543,8 +543,8 @@ public class AllayUnsafeChunk implements UnsafeChunk {
         if (send && loaded) {
             var update = new WorldViewer.BlockUpdate((this.x << 4) + x, y, (this.z << 4) + z, blockState);
             switch (layer) {
-                case 0 -> blockUpdates.offer(update);
-                case 1 -> extraBlockUpdates.offer(update);
+                case 0 -> blockUpdates.trySend(update);
+                case 1 -> extraBlockUpdates.trySend(update);
                 default -> throw new IllegalArgumentException("Unsupported layer: " + layer);
             }
         }
@@ -665,20 +665,15 @@ public class AllayUnsafeChunk implements UnsafeChunk {
     }
 
     /**
-     * Drains currently available updates into a new collection in queue order.
+     * Drains currently buffered updates into a new collection in channel order.
      * Concurrent producers can extend the drain, and removed entries are not
      * restored if later delivery fails.
      */
-    protected Collection<WorldViewer.BlockUpdate> collectUpdates(Queue<WorldViewer.BlockUpdate> queue) {
+    protected Collection<WorldViewer.BlockUpdate> collectUpdates(Channel<WorldViewer.BlockUpdate> channel) {
         var list = new ArrayList<WorldViewer.BlockUpdate>();
-        WorldViewer.BlockUpdate update;
-        // Polling transfers ownership from the pending queue into this delivery
-        // batch; subsequent viewer failures do not put those updates back into
-        // the queue.
-        while ((update = queue.poll()) != null) {
-            list.add(update);
-        }
-
+        // Draining transfers ownership from the pending channel into this delivery
+        // batch; subsequent viewer failures do not put those updates back.
+        channel.drainAll(list::add);
         return list;
     }
 
@@ -862,24 +857,20 @@ public class AllayUnsafeChunk implements UnsafeChunk {
         }
 
         if (!chunkTaskQueue.isEmpty()) {
-            Runnable task;
-            // Polling removes each task before invocation, so a thrown task is
-            // consumed while later queued tasks remain available for another
-            // processing pass.
-            while ((task = chunkTaskQueue.poll()) != null) {
-                task.run();
-            }
+            // Draining removes each task before invocation, so a thrown task is
+            // consumed while later buffered tasks remain available for another pass.
+            chunkTaskQueue.drainAll(Runnable::run);
         }
     }
 
     /**
-     * Appends a task to the concurrent queue for later chunk processing.
+     * Publishes a task to the concurrent channel for later chunk processing.
      * Processing may discard it when no loaders remain, and submission does not
      * provide a completion or failure signal.
      */
     @Override
     public void addChunkTask(Runnable task) {
-        chunkTaskQueue.add(task);
+        chunkTaskQueue.trySend(task);
     }
 
     /**

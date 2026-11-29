@@ -1,6 +1,5 @@
 package org.allaymc.server.world.manager;
 
-import it.unimi.dsi.fastutil.objects.Object2ObjectOpenHashMap;
 import lombok.Getter;
 import lombok.extern.slf4j.Slf4j;
 import org.allaymc.api.utils.hash.HashUtils;
@@ -13,6 +12,9 @@ import org.allaymc.api.world.generator.WorldGenerator;
 import org.allaymc.api.world.manager.ChunkManager;
 import org.allaymc.api.world.storage.WorldStorage;
 import org.allaymc.server.AllayServer;
+import org.allaymc.server.concurrent.Mailbox;
+import org.allaymc.server.concurrent.ThreadGuard;
+import org.allaymc.server.world.AllayDimension;
 import org.allaymc.server.world.chunk.AllayUnsafeChunk;
 import org.allaymc.server.world.chunk.ChunkHolder;
 import org.jctools.maps.NonBlockingHashMapLong;
@@ -23,26 +25,26 @@ import java.util.Collections;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.TimeoutException;
+import java.util.concurrent.locks.LockSupport;
 import java.util.function.Consumer;
 
 /**
- * {@code AllayChunkManager} coordinates
- * chunk holders, loader demand, and active chunk ticks for one
- * dimension. Holders own asynchronous read, generation, and unload transitions,
- * while loader holders request nearby chunks and attach residency demand as
- * chunks become available.
+ * {@code AllayChunkManager} coordinates chunk holders, loader demand, and
+ * active chunk ticks for one dimension. Holders dispatch storage reads,
+ * generation steps, and unload writes asynchronously while routing all
+ * completion transitions back through {@code completionMailbox} onto the
+ * dimension's single-writer context.
  *
  * <p>
- * A tick updates loader demand first, then holder progress, then active {@code FULL}
- * chunks under block and biome write locks. Lookup hides holders already marked
- * for unloading, even if their load future completed earlier. The holder map is
- * concurrent, but loader registration and holder state transitions are not
- * generally thread-safe. Shutdown drives holder ticks while waiting for unload
- * futures; storage-future completion semantics and exceptional paths therefore
- * directly affect when shutdown returns or keeps waiting.
+ * Each tick drains {@code completionMailbox}, updates loader demand, advances
+ * holder transitions, and ticks active {@code FULL} chunks under block and
+ * biome write locks. Loader registration marshals off-thread callers onto
+ * {@code completionMailbox}, while {@code chunkHolders} and {@code chunkLoaders}
+ * use concurrent maps so read views remain safe. Shutdown drives an iterative
+ * mailbox-drain and holder-tick loop until all unload futures finish.
  *
  * @author daoge_cmd
  */
@@ -72,68 +74,85 @@ public final class AllayChunkManager implements ChunkManager {
      */
     private final Map<Long, ChunkHolder> chunkHolders;
     /**
-     * {@code chunkLoaders} holds mutable loader registrations used on manager
-     * ticks. Callers serialize registration, removal, and traversal because the
-     * map is not concurrent.
+     * {@code chunkLoaders} holds active loader registrations; mutations are
+     * serialized on the dimension context while concurrent readers see a safe
+     * map view.
      */
     private final Map<ChunkLoader, ChunkLoaderHolder> chunkLoaders;
+    /**
+     * {@code completionMailbox} serializes asynchronous holder read, generation,
+     * and unload completions onto the owning dimension context.
+     */
+    @Getter
+    private final Mailbox completionMailbox;
 
     /**
-     * Creates a manager retaining the dimension, generator, and storage
-     * references. It starts with no holders or loaders; callers coordinate
-     * subsequent registration and ticking within the dimension lifecycle.
+     * Creates a manager retaining the dimension, generator, storage, and the
+     * dimension's shared {@link Mailbox} (or an isolated mailbox for standalone
+     * test dimensions).
      */
     public AllayChunkManager(Dimension dimension, WorldGenerator worldGenerator, WorldStorage worldStorage) {
         this.dimension = dimension;
         this.worldGenerator = worldGenerator;
         this.worldStorage = worldStorage;
         this.chunkHolders = new NonBlockingHashMapLong<>();
-        this.chunkLoaders = new Object2ObjectOpenHashMap<>();
+        this.chunkLoaders = new ConcurrentHashMap<>();
+        this.completionMailbox = dimension instanceof AllayDimension allayDimension
+                ? allayDimension.getMailbox()
+                : new Mailbox("ChunkManager #" + dimension.getDimensionType().getIdentifier());
     }
 
     /**
-     * Requests unloading of current holders and drives holder ticks while
-     * waiting for their combined completion. Interrupted or exceptional waits
-     * are logged by the helper, so returning does not always establish
-     * successful persistence.
+     * Requests unloading of current holders and iteratively drains completions
+     * and advances holder ticks until all unload futures finish.
      */
     public void shutdown() {
-        tickAndWait(unloadAllChunks());
+        ThreadGuard.ensureDimensionContext(dimension, "AllayChunkManager.shutdown");
+        awaitUnloadCompletion(unloadAllChunks());
     }
 
     /**
-     * Ticks holders before waiting up to one second for the supplied completion
-     * future. A timeout recursively repeats this process so holders previously
-     * blocked by asynchronous work can enter their unload phase after becoming
-     * available. There is no retry limit, and repeated timeouts retain
-     * recursive stack frames. Interrupted and exceptional waits are logged and
-     * returned from; interruption is not restored and failure is not rethrown.
+     * Iteratively drains {@code completionMailbox} and ticks holders until
+     * {@code future} completes. Parking briefly between passes yields until
+     * storage or compute completions unpark the loop thread without growing
+     * recursive stack frames.
      */
-    private void tickAndWait(CompletableFuture<?> future) {
-        // An unload request only sets holder state; ticking starts its write phase
-        // before this wait can observe the resulting storage-dependent completion.
-        tickChunkHolders();
+    private void awaitUnloadCompletion(CompletableFuture<Void> future) {
+        long parkNanos = TimeUnit.MILLISECONDS.toNanos(10);
+        while (!future.isDone()) {
+            this.completionMailbox.drainAll();
+            tickChunkHolders();
+            this.completionMailbox.drainAll();
+            if (future.isDone()) {
+                break;
+            }
+            if (Thread.currentThread().isInterrupted()) {
+                log.error("Interrupted while waiting for chunk unload completion!");
+                return;
+            }
+            // Park briefly while asynchronous storage writes or in-flight generation
+            // steps complete; completionMailbox wake-up unparks worldThread early.
+            LockSupport.parkNanos(this, parkNanos);
+        }
+        this.completionMailbox.drainAll();
         try {
-            future.get(1, TimeUnit.SECONDS);
-        } catch (TimeoutException $) {
-            // A previously busy holder may now be available to unload. Re-entering
-            // drives it again, but the recursive retry has no stack-depth bound.
-            tickAndWait(future);
-        } catch (InterruptedException | ExecutionException e) {
-            // This recovery path logs and returns even when unload did not
-            // succeed; interrupted waits also lose their interrupt status
-            // because it is not restored here.
+            future.get();
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            log.error("Interrupted while inspecting completed chunk unload future!", e);
+        } catch (ExecutionException e) {
             log.error("Error while waiting for chunk unload future!", e);
         }
     }
 
     /**
-     * Updates loader demand, advances holder transitions, and ticks active
-     * loaded chunks in that order. Callers must serialize manager ticks and
-     * loader mutations; holder work can also complete asynchronously between
-     * phases.
+     * Drains pending holder completions, updates loader demand, advances holder
+     * transitions, and ticks active loaded chunks in that order inside the
+     * dimension confinement context.
      */
     public void tick(long currentTick) {
+        ThreadGuard.ensureDimensionContext(dimension, "AllayChunkManager.tick");
+        this.completionMailbox.drainAll();
         tickChunkLoaders();
         tickChunkHolders();
         tickChunks(currentTick);
@@ -393,32 +412,37 @@ public final class AllayChunkManager implements ChunkManager {
     }
 
     /**
-     * Installs a fresh holder for the loader, then cleans up any replaced
-     * holder. Registration must be serialized with ticking and removal because
-     * {@code chunkLoaders} and loader-holder transitions are not concurrent.
-     *
-     * <p>
-     * The new registration becomes visible before {@code onRemoved()} detaches
-     * old sent-chunk demand and stops the old sender. A cleanup failure leaves
-     * that new registration installed, so callers cannot interpret the exception
-     * as evidence that registration had no effect.
+     * Installs a fresh holder for {@code chunkLoader} on the dimension context,
+     * marshaling off-thread calls through {@code completionMailbox} and cleaning
+     * up any replaced registration afterward.
      */
     @Override
     public void addChunkLoader(ChunkLoader chunkLoader) {
-        // The replacement is published before old-holder cleanup; a cleanup
-        // exception therefore leaves the new registration installed even if
-        // previous residency or sender cleanup is incomplete.
+        if (dimension instanceof AllayDimension allayDimension && !ThreadGuard.isInDimensionContext(allayDimension)) {
+            // Marshal off-thread loader registration onto completionMailbox so
+            // ChunkLoaderHolder setup and replacement do not race tickChunkLoaders.
+            this.completionMailbox.execute(() -> addChunkLoader(chunkLoader));
+            return;
+        }
+        ThreadGuard.ensureDimensionContext(dimension, "AllayChunkManager.addChunkLoader");
         var old = this.chunkLoaders.put(chunkLoader, new ChunkLoaderHolder(this, chunkLoader));
         if (old != null) old.onRemoved();
     }
 
     /**
-     * Removes the loader registration and invokes cleanup on its holder when
-     * present. Cleanup detaches sent-chunk demand and stops its sender; callers
-     * serialize this operation with manager ticking.
+     * Removes {@code chunkLoader} on the dimension context, marshaling
+     * off-thread calls through {@code completionMailbox} before detaching
+     * sent-chunk residency and stopping any async chunk sender.
      */
     @Override
     public void removeChunkLoader(ChunkLoader chunkLoader) {
+        if (dimension instanceof AllayDimension allayDimension && !ThreadGuard.isInDimensionContext(allayDimension)) {
+            // Marshal off-thread loader removal onto completionMailbox so cleanup
+            // stays serialized with active loader ticks.
+            this.completionMailbox.execute(() -> removeChunkLoader(chunkLoader));
+            return;
+        }
+        ThreadGuard.ensureDimensionContext(dimension, "AllayChunkManager.removeChunkLoader");
         var removed = this.chunkLoaders.remove(chunkLoader);
         if (removed != null) removed.onRemoved();
     }

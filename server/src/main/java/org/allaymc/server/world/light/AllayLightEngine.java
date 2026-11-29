@@ -1,7 +1,6 @@
 package org.allaymc.server.world.light;
 
 import com.google.common.base.Preconditions;
-import io.netty.util.internal.PlatformDependent;
 import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
 import org.allaymc.api.block.data.BlockFace;
 import org.allaymc.api.math.MathUtils;
@@ -14,8 +13,9 @@ import org.allaymc.api.world.data.Weather;
 import org.allaymc.api.world.dimension.DimensionType;
 import org.allaymc.api.world.light.LightEngine;
 import org.allaymc.server.AllayServer;
+import org.allaymc.server.concurrent.Channel;
+import org.allaymc.server.concurrent.ChannelWorker;
 import org.allaymc.server.datastruct.ChunkSectionNibbleArray;
-import org.allaymc.server.datastruct.collections.queue.BlockingQueueWrapper;
 import org.allaymc.server.world.chunk.AllayChunkSection;
 import org.allaymc.server.world.chunk.HeightMap;
 import org.jctools.maps.NonBlockingHashMapLong;
@@ -23,8 +23,9 @@ import org.jctools.maps.NonBlockingHashSet;
 import org.jetbrains.annotations.Range;
 import org.jetbrains.annotations.VisibleForTesting;
 
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Set;
-import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Supplier;
 
@@ -32,22 +33,22 @@ import java.util.function.Supplier;
  * {@code AllayLightEngine} maintains dimension illumination from chunk
  * snapshots and queued block changes. One worker reads chunk material
  * properties and schedules separate block-light and skylight propagation
- * workers. A chunk waits for its surrounding three-by-three region before full
- * light seeding, allowing propagation to consult neighboring material data.
- * Backlog limiting requeues full-chunk seeding work; its completion callback
- * means that source work was submitted, rather than that the other propagation
- * queues have drained.
+ * workers over single-consumer channels. A chunk waits for its surrounding
+ * three-by-three region before full light seeding, allowing propagation to
+ * consult neighboring material data. Backlog limiting requeues full-chunk
+ * seeding work; its completion callback means that source work was submitted,
+ * rather than that the downstream propagation channels have drained.
  *
  * <p>
  * Skylight uses a source-height map for fully exposed positions and stores
  * only the border propagation below those heights. Effective gameplay light
  * applies current time and weather attenuation to the sky contribution before
  * comparing it with block light. Concurrent maps organize channel
- * availability, but mutable nibble arrays and last-chunk accessors do not
- * establish an atomic read snapshot. Chunk removal can race with propagation,
- * whose own recovery suppresses {@code NullPointerException}. Shutdown clears a
- * running flag without waking or joining workers, and uncaught task failures
- * can terminate an individual worker.
+ * availability, while chunk removal can race with active propagation whose own
+ * recovery suppresses {@code NullPointerException}. Worker loops isolate
+ * uncaught task exceptions per item, and {@link #shutdown()} cancels all
+ * channels and joins started workers so background propagation stops before
+ * dimension storage closes.
  *
  * @author daoge_cmd
  */
@@ -62,11 +63,15 @@ public class AllayLightEngine implements LightEngine {
      */
     protected final String worldName;
     /**
-     * {@code isRunning} admits new external updates and future worker drains;
-     * shutdown clears it without interrupting tasks already executing inside a
-     * drain.
+     * {@code started} ensures {@link #startTick()} launches at most one worker
+     * set for the single-consumer light channels.
      */
-    protected final AtomicBoolean isRunning;
+    protected final AtomicBoolean started;
+    /**
+     * {@code workers} retains started {@link ChannelWorker} handles so
+     * {@link #shutdown()} can cancel and join every background worker.
+     */
+    protected final List<ChannelWorker<Runnable>> workers;
     /**
      * Supplier of current world time in game ticks.
      */
@@ -86,16 +91,16 @@ public class AllayLightEngine implements LightEngine {
      */
     protected final boolean useVirtualThread;
     // chunkAndBlockUpdateQueue publishes source decisions to blockLightUpdateQueue
-    // and, when present, skyLightUpdateQueue. Each worker consumes its own queue;
+    // and, when present, skyLightUpdateQueue. Each worker consumes its own channel;
     // submission does not wait for downstream propagation to finish.
     /**
-     * Queue for material snapshots and block change decisions.
+     * Channel for material snapshots and block change decisions.
      */
-    protected final BlockingQueueWrapper<Runnable> chunkAndBlockUpdateQueue;
+    protected final Channel<Runnable> chunkAndBlockUpdateQueue;
     /**
-     * Queue for block illumination propagation tasks.
+     * Channel for block illumination propagation tasks.
      */
-    protected final BlockingQueueWrapper<Runnable> blockLightUpdateQueue;
+    protected final Channel<Runnable> blockLightUpdateQueue;
     /**
      * {@code chunks} publishes registered chunk hashes after channel
      * allocation; its membership check does not lock the arrays against
@@ -139,9 +144,9 @@ public class AllayLightEngine implements LightEngine {
     // Column heights supply exposed skylight directly; border arrays retain the
     // propagated contribution needed below those source heights.
     /**
-     * Optional queue for skylight propagation tasks.
+     * Optional channel for skylight propagation tasks.
      */
-    protected BlockingQueueWrapper<Runnable> skyLightUpdateQueue;
+    protected Channel<Runnable> skyLightUpdateQueue;
     /**
      * First exposed skylight height for each chunk column.
      */
@@ -189,13 +194,14 @@ public class AllayLightEngine implements LightEngine {
     protected AllayLightEngine(DimensionType dimensionType, String worldName, Supplier<Integer> timeSupplier, Supplier<Weather> weatherSupplier, int maxUpdateCount, boolean useVirtualThread) {
         this.dimensionType = dimensionType;
         this.worldName = worldName;
-        this.isRunning = new AtomicBoolean(true);
+        this.started = new AtomicBoolean(false);
+        this.workers = new ArrayList<>(3);
         this.timeSupplier = timeSupplier;
         this.weatherSupplier = weatherSupplier;
         this.maxUpdateCount = maxUpdateCount;
         this.useVirtualThread = useVirtualThread;
-        this.chunkAndBlockUpdateQueue = BlockingQueueWrapper.wrap(PlatformDependent.newMpscQueue());
-        this.blockLightUpdateQueue = BlockingQueueWrapper.wrap(PlatformDependent.newMpscQueue());
+        this.chunkAndBlockUpdateQueue = Channel.unbounded();
+        this.blockLightUpdateQueue = Channel.unbounded();
         this.chunks = new NonBlockingHashSet<>();
         // The chunk decision queue owns waiting membership. Propagation workers
         // receive source tasks instead of reading this set, so ordinary set
@@ -206,7 +212,7 @@ public class AllayLightEngine implements LightEngine {
         this.blockLight = new NonBlockingHashMapLong<>();
         this.blockLightPropagator = new LightPropagator(new CachedLightDataAccessor(dimensionType, blockLight, lightDampening, lightEmission));
         if (dimensionType.hasSkyLight()) {
-            this.skyLightUpdateQueue = BlockingQueueWrapper.wrap(PlatformDependent.newMpscQueue());
+            this.skyLightUpdateQueue = Channel.unbounded();
             this.lightHeightMap = new NonBlockingHashMapLong<>();
             this.lightHeightMapAccessor = new CachedChunkMapAccessor<>(lightHeightMap);
             this.skyLightInBorder = new NonBlockingHashMapLong<>();
@@ -313,90 +319,74 @@ public class AllayLightEngine implements LightEngine {
 
     /**
      * Starts separate workers for chunk decisions, block propagation, and
-     * optional sky propagation. Callers invoke this operation once because no
-     * guard prevents multiple workers consuming the same queues and sharing
-     * mutable propagation state. Worker names include the world and dimension
-     * identity.
+     * optional sky propagation. Duplicate invocations are rejected with
+     * {@link IllegalStateException} so two workers never consume the same
+     * single-consumer channel, and calls after {@link #shutdown()} are ignored.
      *
      * <p>
-     * The workers progress independently, so starting them does not wait for
-     * existing queued updates to complete. Each worker stops checking its
-     * running flag while it drains available tasks; shutdown and task failures
-     * follow the individual worker loop rather than a joined lifecycle
-     * barrier.
+     * Worker names include the world and dimension identity. Starting workers
+     * begins asynchronous consumption without waiting for already buffered
+     * updates to finish; {@link #shutdown()} later cancels and joins all
+     * workers recorded here.
      */
     public void startTick() {
+        Preconditions.checkState(this.started.compareAndSet(false, true), "Light engine for %s:%s is already started", worldName, dimensionType.getIdentifier());
+        if (chunkAndBlockUpdateQueue.isClosed()) {
+            return;
+        }
         var dimensionName = worldName + ":" + dimensionType.getIdentifier();
-        startCalculatingThread("Light Calculating Thread (Chunk & Block) #" + dimensionName, chunkAndBlockUpdateQueue);
-        startCalculatingThread("Light Calculating Thread (Block Light) #" + dimensionName, blockLightUpdateQueue);
+        startCalculatingWorker("Light Calculating Thread (Chunk & Block) #" + dimensionName, chunkAndBlockUpdateQueue);
+        startCalculatingWorker("Light Calculating Thread (Block Light) #" + dimensionName, blockLightUpdateQueue);
         if (dimensionType.hasSkyLight()) {
-            startCalculatingThread("Light Calculating Thread (Sky Light) #" + dimensionName, skyLightUpdateQueue);
+            startCalculatingWorker("Light Calculating Thread (Sky Light) #" + dimensionName, skyLightUpdateQueue);
         }
     }
 
     /**
-     * Clears the flag used by update admission and worker loop checks. The
-     * request does not wake blocked consumers, interrupt an active drain, or
-     * wait for threads and their already queued work to finish.
+     * Cancels all light channels to reject new updates and discard pending
+     * propagation work, then interrupts and joins every started calculation
+     * worker. Returning from this method establishes that no background light
+     * worker is still executing against dimension nibble arrays or storage.
      */
     public void shutdown() {
-        this.isRunning.set(false);
-    }
-
-    /**
-     * Starts one named consumer using the configured thread policy. The worker
-     * repeatedly drains its assigned queue while {@code isRunning} remains
-     * set, and the queue's timed wait lets an idle drain eventually return for
-     * another flag check.
-     *
-     * <p>
-     * Shutdown does not interrupt the drain itself, so continuously arriving
-     * tasks can delay observation of the cleared flag. An uncaught task or
-     * polling failure exits this thread without restarting it or updating the
-     * engine-wide running flag; callers cannot infer worker liveness from that
-     * flag alone.
-     */
-    protected void startCalculatingThread(String name, BlockingQueueWrapper<Runnable> queue) {
-        // Each worker owns one queue drain. Check the running flag between
-        // drains rather than interrupting task bodies, so shutdown cannot assume
-        // immediate cancellation of already admitted propagation work.
-        (useVirtualThread ? Thread.ofVirtual() : Thread.ofPlatform()).name(name).start(() -> {
-            while (isRunning.get()) {
-                this.handleUpdateIn(queue);
-            }
-        });
-    }
-
-    /**
-     * Runs queued tasks until a timed poll returns no item after one second.
-     * The running flag is not rechecked within this drain, and task or
-     * interruption failures propagate to the worker thread.
-     */
-    protected void handleUpdateIn(BlockingQueueWrapper<Runnable> queue) {
-        Runnable runnable;
-        while ((runnable = queue.tryPoll(1, TimeUnit.SECONDS)) != null) {
-            runnable.run();
+        // Cancel upstream and downstream channels before joining workers so an
+        // in-flight chunk decision task cannot enqueue fresh propagation work
+        // that keeps downstream workers alive during shutdown.
+        chunkAndBlockUpdateQueue.cancel();
+        blockLightUpdateQueue.cancel();
+        if (skyLightUpdateQueue != null) {
+            skyLightUpdateQueue.cancel();
+        }
+        for (var worker : workers) {
+            worker.shutdownNow();
+        }
+        for (var worker : workers) {
+            worker.join();
         }
     }
 
     /**
-     * Runs currently available tasks without waiting for new queue permits.
-     * Callers own the queue's consumer context; task failures propagate and
-     * later tasks remain queued, and this helper does not clear interrupt
-     * status.
+     * Launches one named {@link ChannelWorker} consuming {@code channel} under
+     * the configured thread policy and records it for {@link #shutdown()}.
      */
-    protected void handleUpdateUninterruptibleIn(BlockingQueueWrapper<Runnable> queue) {
-        Runnable runnable;
-        while ((runnable = queue.pollNow()) != null) {
-            runnable.run();
-        }
+    protected void startCalculatingWorker(String name, Channel<Runnable> channel) {
+        workers.add(ChannelWorker.start(name, useVirtualThread, channel, Runnable::run));
+    }
+
+    /**
+     * Runs currently buffered tasks in {@code channel} without waiting for
+     * additional submissions. Callers must own {@code channel}'s single-consumer
+     * context; task exceptions propagate and leave later entries buffered.
+     */
+    protected void handleUpdateUninterruptibleIn(Channel<Runnable> channel) {
+        channel.drainAll(Runnable::run);
     }
 
     /**
      * Drains chunk decisions, block propagation, and optional sky propagation
      * synchronously in that order. Tests use an unstarted engine so these
      * drains do not race worker consumers; backlog retries can otherwise keep
-     * the first drain busy before downstream queues are reached.
+     * the first drain busy before downstream channels are reached.
      */
     @VisibleForTesting
     public void handleUpdateInAllQueues() {
@@ -481,7 +471,7 @@ public class AllayLightEngine implements LightEngine {
             // Defer full source scans when downstream queues exceed the limit.
             // Retrying in the chunk queue lets propagation consumers reduce their
             // backlog without dropping this chunk's requested scan.
-            chunkAndBlockUpdateQueue.offer(() -> {
+            chunkAndBlockUpdateQueue.trySend(() -> {
                 // Queue waiting does not reserve the surrounding region. Recheck
                 // membership so a removed neighbor prevents a scan from assuming
                 // that its material channel data still exists.
@@ -560,7 +550,7 @@ public class AllayLightEngine implements LightEngine {
             }
 
             if (!ignoreCurrentBlockLight) {
-                blockLightUpdateQueue.offer(() -> blockLightPropagator.setLightAndPropagate(x, y, z, 0, lightEmissionValue));
+                blockLightUpdateQueue.trySend(() -> blockLightPropagator.setLightAndPropagate(x, y, z, 0, lightEmissionValue));
             }
         }
     }
@@ -590,7 +580,7 @@ public class AllayLightEngine implements LightEngine {
         var maxNeighborLightHeight = getMaxNeighborLightHeight(x, z);
         for (int i = lightHeight; i <= maxNeighborLightHeight; i++) {
             final int skyLightSourceY = i;
-            skyLightUpdateQueue.offer(() -> skyLightPropagator.setLightAndPropagate(x, skyLightSourceY, z, 0, 15));
+            skyLightUpdateQueue.trySend(() -> skyLightPropagator.setLightAndPropagate(x, skyLightSourceY, z, 0, 15));
         }
     }
 
@@ -753,7 +743,7 @@ public class AllayLightEngine implements LightEngine {
      * caller.
      */
     public void onBlockChange(int x, int y, int z, int le, int ld) {
-        if (!isRunning.get()) {
+        if (chunkAndBlockUpdateQueue.isClosed()) {
             return;
         }
 
@@ -761,7 +751,7 @@ public class AllayLightEngine implements LightEngine {
         // the emission and dampening from this change together, rather than
         // rereading whichever block state exists at processing time.
         var packedLightData = packLightData(le, ld);
-        chunkAndBlockUpdateQueue.offer(() -> {
+        chunkAndBlockUpdateQueue.trySend(() -> {
             var chunkHash = HashUtils.hashXZ(x >> 4, z >> 4);
             if (!chunks.contains(chunkHash)) {
                 // Chunk removal can win before this queued change is consumed.
@@ -792,7 +782,7 @@ public class AllayLightEngine implements LightEngine {
                 return;
             }
 
-            blockLightUpdateQueue.offer(() -> blockLightPropagator.setLightAndPropagate(x, y, z, getBlockLight(x, y, z), lightEmissionValue));
+            blockLightUpdateQueue.trySend(() -> blockLightPropagator.setLightAndPropagate(x, y, z, getBlockLight(x, y, z), lightEmissionValue));
             if (!dimensionType.hasSkyLight() || oldBlockDampening == lightDampening) {
                 // Emission changes affect block illumination only. Sky sources depend
                 // on dampening and source heights, so skip their queue when
@@ -805,7 +795,7 @@ public class AllayLightEngine implements LightEngine {
                 // The column source boundary stayed fixed, but local attenuation
                 // changed. Remove this position's old contribution so surviving
                 // neighboring illumination can refill it with the new dampening.
-                skyLightUpdateQueue.offer(() -> skyLightPropagator.setLightAndPropagate(x, y, z, lightDataAccessor.getLight(x, y, z), 0));
+                skyLightUpdateQueue.trySend(() -> skyLightPropagator.setLightAndPropagate(x, y, z, lightDataAccessor.getLight(x, y, z), 0));
             } else {
                 var min = Math.min(oldLightHeight, newLightHeight);
                 var max = Math.max(oldLightHeight, newLightHeight);
@@ -815,7 +805,7 @@ public class AllayLightEngine implements LightEngine {
                 // before replacement boundary seeds so stale paths can be cleared.
                 for (int i = min; i <= max; i++) {
                     var skyLightSourceY = i;
-                    skyLightUpdateQueue.offer(() -> {
+                    skyLightUpdateQueue.trySend(() -> {
                         if (lightDataAccessor.getLight(x, skyLightSourceY, z) == 15) {
                             skyLightPropagator.setLightAndPropagate(x, skyLightSourceY, z, 15, 0);
                         }
@@ -823,7 +813,7 @@ public class AllayLightEngine implements LightEngine {
                     for (var face : BlockFace.getHorizontalBlockFaces()) {
                         var ox = x + face.getOffset().x();
                         var oz = z + face.getOffset().z();
-                        skyLightUpdateQueue.offer(() -> {
+                        skyLightUpdateQueue.trySend(() -> {
                             if (lightDataAccessor.getLight(ox, skyLightSourceY, oz) == 15) {
                                 skyLightPropagator.setLightAndPropagate(ox, skyLightSourceY, oz, 15, 0);
                             }
@@ -848,22 +838,22 @@ public class AllayLightEngine implements LightEngine {
      * Queues a chunk material snapshot and full source submission when
      * surrounding chunks are ready. The chunk worker copies material data
      * under the chunk read operation, then either scans the chunk or marks it
-     * as waiting for neighbor availability. Shutdown admission rejects new
+     * as waiting for neighbor availability. Closed channels reject new
      * requests.
      *
      * <p>
      * A newly registered chunk can complete the surrounding region for waiting
      * neighbors, so those neighbors are checked as part of the same task.
      * Their waiting markers clear only after their scans submit propagation
-     * work, not after downstream illumination has converged; queue retries
+     * work, not after downstream illumination has converged; channel retries
      * preserve that callback distinction.
      */
     public void onChunkLoad(Chunk chunk) {
-        if (!isRunning.get()) {
+        if (chunkAndBlockUpdateQueue.isClosed()) {
             return;
         }
 
-        chunkAndBlockUpdateQueue.offer(() -> {
+        chunkAndBlockUpdateQueue.trySend(() -> {
             chunk.applyOperation(this::addChunk, OperationType.READ, OperationType.NONE);
 
             // Full seeding reads neighboring material arrays. Wait for the whole
@@ -911,11 +901,11 @@ public class AllayLightEngine implements LightEngine {
      * retained sky border data is not cleared by that call.
      */
     public void onChunkUnload(Chunk chunk) {
-        if (!isRunning.get()) {
+        if (chunkAndBlockUpdateQueue.isClosed()) {
             return;
         }
 
-        chunkAndBlockUpdateQueue.offer(() -> {
+        chunkAndBlockUpdateQueue.trySend(() -> {
             var hash = HashUtils.hashXZ(chunk.getX(), chunk.getZ());
             // Remove channel storage before clearing membership. Other workers have
             // no shared reservation around this sequence and may encounter missing

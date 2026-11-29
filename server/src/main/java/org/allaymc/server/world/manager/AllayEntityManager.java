@@ -1,6 +1,5 @@
 package org.allaymc.server.world.manager;
 
-import io.netty.util.internal.PlatformDependent;
 import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
 import lombok.extern.slf4j.Slf4j;
 import org.allaymc.api.entity.Entity;
@@ -19,34 +18,35 @@ import org.allaymc.api.world.manager.EntityManager;
 import org.allaymc.api.world.physics.EntityPhysicsEngine;
 import org.allaymc.api.world.storage.WorldStorage;
 import org.allaymc.server.AllayServer;
+import org.allaymc.server.concurrent.Channel;
+import org.allaymc.server.concurrent.ThreadGuard;
 import org.allaymc.server.entity.component.EntityBaseComponentImpl;
 import org.allaymc.server.entity.impl.EntityImpl;
-import org.allaymc.server.world.AllayWorld;
+import org.allaymc.server.world.AllayDimension;
 import org.allaymc.server.world.physics.AllayEntityPhysicsEngine;
+import org.jctools.maps.NonBlockingHashMapLong;
 import org.jetbrains.annotations.UnmodifiableView;
 
 import java.util.Collections;
 import java.util.Map;
-import java.util.Queue;
 import java.util.function.Consumer;
 import java.util.function.Predicate;
 
 /**
- * {@code AllayEntityManager} coordinates
- * entity membership, ticking, physics registration, and persistence
- * for one dimension. Requests enter a concurrent task queue, while the live
- * runtime-ID map and immediate lifecycle operations belong to the dimension's
- * ticking context.
+ * {@code AllayEntityManager} coordinates entity membership, ticking, physics
+ * registration, and persistence for one dimension. Cross-thread lifecycle
+ * requests enter a single-consumer {@link Channel} whose arrival signal wakes
+ * the owning world with burst coalescing, while membership mutations and
+ * immediate lifecycle helpers run exclusively in the dimension's context
+ * verified by {@link ThreadGuard}.
  *
  * <p>
- * Each tick checks autosave first, applies queued membership changes, waits for
- * parallel entity work, and then runs ordinary ticks and physics. Persistent
- * saves group entities by chunk and use the low half of each unique identifier
- * as the storage key, distinct from runtime membership keys. Removal requests
- * and writes are separate: queued removals can remain pending when saving
- * begins, and asynchronous writes are not observed for completion. Shutdown
- * drains queued additions before requesting removals and synchronous storage
- * writes, then drains removal tasks.
+ * Each tick checks autosave first, drains queued membership changes, runs
+ * parallel entity callbacks inside a read-only confinement scope, and then
+ * executes sequential ticks and physics. {@code entities} uses a lock-free map
+ * so read-only queries do not corrupt traversal, while writes stay serialized
+ * on the dimension context. Shutdown drains pending additions before
+ * synchronous persistence and final removal cleanup, then closes {@code queue}.
  *
  * @author Cool_Loong | daoge_cmd
  */
@@ -68,16 +68,16 @@ public class AllayEntityManager implements EntityManager {
      */
     protected final AllayEntityPhysicsEngine physicsService;
     /**
-     * {@code queue} accepts requests concurrently for one ticking-context
-     * consumer. A task exception stops the current drain without restoring the
-     * consumed task.
+     * {@code queue} accepts lifecycle requests from any thread with coalesced
+     * world wake-up signaling for one dimension-context consumer.
      */
-    protected final Queue<Runnable> queue;
+    protected final Channel<Runnable> queue;
     /**
-     * {@code entities} holds live runtime-ID membership owned by the ticking
-     * context. Returned unmodifiable views do not make concurrent reads safe.
+     * {@code entities} maps runtime identifiers to live entities; mutations are
+     * confined to the dimension context while concurrent readers observe a
+     * lock-free map view.
      */
-    protected final Long2ObjectOpenHashMap<Entity> entities;
+    protected final Map<Long, Entity> entities;
     /**
      * {@code autoSaveTimer} counts elapsed autosave checks. Submission resets
      * the counter, while {@code checkAutoSaveImmediately()} raises it to
@@ -86,28 +86,27 @@ public class AllayEntityManager implements EntityManager {
     protected long autoSaveTimer = 0;
 
     /**
-     * Creates an empty entity manager and dimension physics service using the
-     * retained storage. Incoming requests use a concurrent queue, while callers
-     * must keep live-map operations in the ticking context.
+     * Creates an empty entity manager, physics service, and wake-up-enabled
+     * lifecycle channel using the retained storage.
      */
     public AllayEntityManager(Dimension dimension, WorldStorage worldStorage) {
         this.dimension = dimension;
         this.worldStorage = worldStorage;
         this.physicsService = new AllayEntityPhysicsEngine(dimension);
-        this.queue = PlatformDependent.newMpscQueue();
-        this.entities = new Long2ObjectOpenHashMap<>();
+        Runnable wakeUp = dimension instanceof AllayDimension allayDimension && allayDimension.getWorld() != null
+                ? allayDimension.getWorld()::wakeUp
+                : null;
+        this.queue = Channel.unbounded(wakeUp);
+        this.entities = new NonBlockingHashMapLong<>();
     }
 
     /**
      * Checks persistence, processes queued membership changes, ticks entities,
-     * and advances physics in that order. Autosave can enqueue removals for
-     * entities outside loaded chunks, so processing the queue immediately
-     * afterward prevents them from remaining in the live tick set for another
-     * cycle. Parallel entity callbacks are joined before ordinary entity ticks.
-     * A failure in any uncaught phase stops subsequent phases without undoing
-     * completed membership or persistence requests.
+     * and advances physics in that order inside the dimension confinement
+     * context.
      */
     public void tick(long currentTick) {
+        ThreadGuard.ensureDimensionContext(dimension, "AllayEntityManager.tick");
         // Autosave can queue removal of entities outside loaded chunks; draining
         // those requests before entity ticks prevents them from surviving an extra
         // tick solely because the save check ran later.
@@ -118,33 +117,30 @@ public class AllayEntityManager implements EntityManager {
     }
 
     /**
-     * Processes queued lifecycle work while the dimension is otherwise idle.
-     * The caller must provide the same serialized execution context as normal
-     * ticking because tasks mutate live entity membership.
+     * Processes queued lifecycle work while the dimension is otherwise idle
+     * under the dimension confinement context.
      */
     public void idle() {
+        ThreadGuard.ensureDimensionContext(dimension, "AllayEntityManager.idle");
         processQueue();
     }
 
     /**
-     * Drains pending work, requests removal and synchronous saving of
-     * persistent entities, then drains newly queued removals. The ticking
-     * thread must already be stopped so these direct map operations cannot
-     * overlap normal processing. Initial draining applies pending additions
-     * before the save selection, but nonpersistent entities are excluded by the
-     * removal helper. Synchronous storage implementations may still impose
-     * batching limitations, and uncaught task or storage failures stop the
-     * remaining shutdown sequence.
+     * Drains pending additions, requests removal and synchronous saving of
+     * persistent entities, drains resulting removal tasks, and closes
+     * {@code queue} against late submissions.
      */
     public void shutdown() {
+        ThreadGuard.ensureDimensionContext(dimension, "AllayEntityManager.shutdown");
         // The ticking thread is already stopped. Apply pending additions before
         // selecting persistent entities so the shutdown save includes accepted
         // entities that had not yet entered the live map.
         processQueue();
         removeAndSaveEntitiesIf($ -> true, false);
         // Saving queues removal requests rather than applying them immediately;
-        // this final drain performs their lifecycle cleanup after write submission.
+        // this final drain performs their lifecycle cleanup before sealing queue.
         processQueue();
+        queue.close();
     }
 
     /**
@@ -173,13 +169,12 @@ public class AllayEntityManager implements EntityManager {
      * ignored.
      */
     public void onChunkUnload(int chunkX, int chunkZ) {
-        // Deferring the membership scan avoids reading the nonconcurrent entity map
-        // from a chunk completion thread while lifecycle tasks may still change it.
-        this.queue.offer(() -> {
+        // Deferring the membership scan keeps entity lifecycle inspection serialized
+        // on the dimension context while chunk completion callbacks proceed.
+        this.queue.trySend(() -> {
             // Preserve stored content when a persistent live entity still maps here;
             // its grouped save can replace the snapshot after the unload transition.
-            for (var entry : entities.long2ObjectEntrySet()) {
-                var entity = entry.getValue();
+            for (var entity : entities.values()) {
                 if (!entity.isPersistent()) {
                     continue;
                 }
@@ -205,28 +200,21 @@ public class AllayEntityManager implements EntityManager {
     }
 
     /**
-     * Drains queued tasks on the current ticking or shutdown thread. Tasks are
-     * removed before invocation, so a thrown callback consumes that task and
-     * leaves subsequent entries pending for a later drain.
+     * Drains buffered tasks on the current dimension or shutdown thread. Tasks
+     * are removed before invocation, so a thrown callback consumes that task
+     * and leaves subsequent entries pending for a later drain.
      */
     protected void processQueue() {
-        Runnable task;
-        // Polling transfers each request out of pending storage before
-        // invocation; a failing task is not replayed automatically, and later
-        // tasks remain in the queue.
-        while ((task = queue.poll()) != null) {
-            task.run();
-        }
+        // Draining transfers each request out of pending storage before invocation;
+        // a failing task is not replayed automatically, and later tasks stay queued.
+        queue.drainAll(Runnable::run);
     }
 
     /**
-     * Runs parallel-tick components on the compute pool and joins their
-     * completion before ordinary entity ticks. The membership snapshot used for
-     * parallel work does not clone entities, so component implementations must
-     * respect their own shared-state rules. After all parallel work completes
-     * normally, every currently managed entity receives its ordinary tick. A
-     * failed parallel join prevents that ordinary pass, while an ordinary tick
-     * failure stops later entries.
+     * Runs parallel-tick components on the compute pool under a read-only
+     * confinement guard and joins their completion before ordinary entity
+     * ticks. After all parallel work completes normally, every currently
+     * managed entity receives its sequential tick.
      */
     protected void tickEntities(long currentTick) {
         // Snapshot membership for parallel callbacks, then join before ordinary
@@ -238,7 +226,7 @@ public class AllayEntityManager implements EntityManager {
             Utils.forEachInParallel(
                     parallelTickEntities,
                     Server.getInstance().getComputeThreadPool(),
-                    entity -> ((EntityParallelTickComponent) entity).parallelTick()
+                    entity -> ThreadGuard.runInParallelReadOnly(() -> ((EntityParallelTickComponent) entity).parallelTick())
             ).join();
         }
 
@@ -383,28 +371,25 @@ public class AllayEntityManager implements EntityManager {
         }
 
         if (((EntityBaseComponentImpl) ((EntityImpl) entity).getBaseComponent()).setState(EntityState.SPAWNED_LATER)) {
-            // The accepted state transition precedes queue publication and
-            // world wakeup; the callback runs only after the queued addition
-            // helper returns, including its duplicate-entry early return.
-            queue.add(() -> {
+            // The accepted state transition precedes channel publication, which
+            // coalesces world wake-ups automatically; the callback runs after
+            // immediate addition returns, including its duplicate-entry early return.
+            queue.trySend(() -> {
                 addEntityImmediately(entity);
                 callback.run();
             });
-
-            ((AllayWorld) this.dimension.getWorld()).wakeUp();
         }
     }
 
     /**
      * Publishes the spawn event, inserts runtime membership when absent, then
      * registers physics and current chunk viewers before marking the entity
-     * {@code ALIVE}. Duplicate runtime identifiers log a warning and return after the
-     * event without replacing the existing entity. The operation belongs to the
-     * ticking context, and exceptions after insertion leave preceding
-     * registration steps intact. Viewer spawning applies only to actual players
-     * attached to the entity's current chunk.
+     * {@code ALIVE}. Callers must own the dimension confinement context.
+     * Duplicate runtime identifiers log a warning and return after the event
+     * without replacing the existing entity.
      */
     protected void addEntityImmediately(Entity entity) {
+        ThreadGuard.ensureDimensionContext(dimension, "AllayEntityManager.addEntityImmediately");
         new EntitySpawnEvent(entity).call();
         // Membership is inserted after event delivery but before physics and
         // viewer setup; a later failure leaves earlier steps applied without
@@ -438,15 +423,12 @@ public class AllayEntityManager implements EntityManager {
     @Override
     public void removeEntity(Entity entity, Runnable callback) {
         if (((EntityBaseComponentImpl) ((EntityImpl) entity).getBaseComponent()).setState(EntityState.DESPAWNED_LATER)) {
-            // Queue publication follows the accepted despawn transition; wakeup makes
-            // idle-world processing possible, but callback completion still depends on
-            // every immediate removal step returning normally.
-            queue.add(() -> {
+            // Channel publication follows the accepted despawn transition and
+            // triggers a coalesced world wake-up for idle processing.
+            queue.trySend(() -> {
                 removeEntityImmediately(entity);
                 callback.run();
             });
-
-            ((AllayWorld) this.dimension.getWorld()).wakeUp();
         }
     }
 
@@ -454,12 +436,10 @@ public class AllayEntityManager implements EntityManager {
      * Publishes the despawn event, wakes a sleeping entity, removes membership
      * and physics registration, and despawns viewers before marking {@code DESPAWNED}.
      * Waking first lets sleepable behavior clear occupied-bed state while the
-     * entity is still available to that behavior. The caller must own the
-     * ticking context. Exceptions stop subsequent steps without restoring
-     * already removed membership or viewer state, so this sequence is not an
-     * atomic lifecycle transaction.
+     * entity is still available. The caller must own the dimension context.
      */
     protected void removeEntityImmediately(Entity entity) {
+        ThreadGuard.ensureDimensionContext(dimension, "AllayEntityManager.removeEntityImmediately");
         new EntityDespawnEvent(entity).call();
 
         // Wake before detaching membership and physics so sleeping behavior can
@@ -496,25 +476,24 @@ public class AllayEntityManager implements EntityManager {
     }
 
     /**
-     * Queues chunk-filtered iteration for a later task drain in the ticking
-     * context. Unlike addition and removal, this submission does not wake the
-     * world, so idle processing must occur separately.
+     * Queues chunk-filtered iteration into {@code queue} and wakes an idle
+     * owning world so the consumer runs on the dimension context.
      */
     @Override
     public void forEachEntitiesInChunk(int chunkX, int chunkZ, Consumer<Entity> consumer) {
-        queue.add(() -> forEachEntitiesInChunkImmediately(chunkX, chunkZ, consumer));
+        queue.trySend(() -> forEachEntitiesInChunkImmediately(chunkX, chunkZ, consumer));
     }
 
     /**
      * Invokes the consumer immediately for live entities whose integer-cast
-     * positions map to the requested chunk. Callers must own the ticking
+     * positions map to the requested chunk. Callers must own the dimension
      * context; negative fractional coordinates are truncated before shifting
      * rather than floored.
      */
     @Override
     public void forEachEntitiesInChunkImmediately(int chunkX, int chunkZ, Consumer<Entity> consumer) {
-        for (var entry : entities.long2ObjectEntrySet()) {
-            var entity = entry.getValue();
+        ThreadGuard.ensureDimensionContext(dimension, "AllayEntityManager.forEachEntitiesInChunkImmediately");
+        for (var entity : entities.values()) {
             var loc = entity.getLocation();
             // Truncation before shifting maps negative fractional positions
             // differently from floor-based containing-chunk calculations.

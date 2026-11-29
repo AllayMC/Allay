@@ -539,6 +539,55 @@ class SchedulerTest {
     }
 
     /**
+     * Shuts down the scheduler while an asynchronous repeating task is mid-run
+     * on the worker executor. Completion of that callback must cancel the task
+     * once and leave zero running registrations instead of reinserting it.
+     */
+    @Test
+    void shutdownPreventsInFlightAsyncRepeatingTaskFromRequeueing() throws Exception {
+        var enteredRun = new java.util.concurrent.CountDownLatch(1);
+        var releaseRun = new java.util.concurrent.CountDownLatch(1);
+        var cancelCount = new java.util.concurrent.atomic.AtomicInteger(0);
+
+        scheduler.scheduleRepeating(VALID_TASK_CREATOR, new org.allaymc.api.scheduler.Task() {
+            /**
+             * Signals callback entry and blocks until the test invokes shutdown.
+             */
+            @Override
+            public boolean onRun() {
+                enteredRun.countDown();
+                try {
+                    releaseRun.await(5, java.util.concurrent.TimeUnit.SECONDS);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+                return true;
+            }
+
+            /**
+             * Counts cancellation hook invocations across shutdown and completion.
+             */
+            @Override
+            public void onCancel() {
+                cancelCount.incrementAndGet();
+            }
+        }, 1, true);
+
+        scheduler.tick();
+        assertTrue(enteredRun.await(2, java.util.concurrent.TimeUnit.SECONDS));
+
+        scheduler.shutdown();
+        releaseRun.countDown();
+
+        long deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(3);
+        while (scheduler.getRunningTaskCount() != 0 && System.nanoTime() < deadline) {
+            Thread.onSpinWait();
+        }
+        assertEquals(0, scheduler.getRunningTaskCount());
+        assertEquals(1, cancelCount.get());
+    }
+
+    /**
      * Runs a ticking loop until no registrations remain in scheduler accounting.
      * The requested frequency controls tick pacing rather than an execution
      * limit; a registration that never cancels can keep this helper running

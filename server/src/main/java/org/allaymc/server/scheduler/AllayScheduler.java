@@ -7,24 +7,25 @@ import org.allaymc.api.scheduler.TaskCreator;
 import java.util.Comparator;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.PriorityBlockingQueue;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * {@code AllayScheduler} dispatches tasks from a due-tick queue and tracks
- * their cancellation lifecycle. The owner advances the clock from one ticking thread; synchronous
- * callbacks execute there, while asynchronous callbacks run on the supplied
- * executor. A repeating registration leaves the queue during execution and is
- * reinserted after completion, using the then-current tick to calculate its
- * next due time.
+ * their cancellation lifecycle. The owner advances the clock from one ticking
+ * thread; synchronous callbacks execute there, while asynchronous callbacks run
+ * on the supplied executor. A repeating registration leaves the queue during
+ * execution and is reinserted after completion unless {@link #shutdown()} or
+ * cancellation intervened.
  *
  * <p>
- * Queue operations and individual status values support cross-thread access,
- * but the lifecycle spans several operations without a common lock. In
- * particular, {@code cancelTask} checks cancellation separately from changes
- * to {@code taskCount}, while {@code shutdown} only visits entries in
- * {@code queue}. Owners must serialize ticking and coordinate
- * shutdown with submissions if they need a quiescent scheduler; this class does
- * not await running work or make cancellation callbacks globally atomic.
+ * {@code tickCounter} is published as {@code volatile} so asynchronous
+ * completions compute their next due deadline from the latest advanced tick.
+ * {@link #cancelTask(RunningTaskInfo)} claims cancellation atomically through
+ * {@link RunningTaskInfo#markCancelled()}, ensuring {@code onCancel()} and
+ * {@code taskCount} bookkeeping run at most once across concurrent shutdown and
+ * completion paths. Setting {@code stopped} during {@link #shutdown()} prevents
+ * in-flight asynchronous repeating tasks from remaining queued after teardown.
  *
  * @author daoge_cmd
  */
@@ -54,16 +55,20 @@ public class AllayScheduler implements Scheduler {
     protected final PriorityBlockingQueue<RunningTaskInfo> queue = new PriorityBlockingQueue<>(INITIAL_CAPACITY, COMPARATOR);
     /**
      * {@code tickCounter} counts completed clock increments on the ticking
-     * thread. Asynchronous completion reads this plain field without a separate
-     * visibility guarantee.
+     * thread and is published as {@code volatile} for asynchronous rescheduling.
      */
-    protected long tickCounter;
+    protected volatile long tickCounter;
     /**
      * {@code taskCount} counts registrations until cancellation bookkeeping
      * completes. It includes executing callbacks and does not represent the
      * physical size of {@code queue}.
      */
     protected AtomicInteger taskCount = new AtomicInteger(0);
+    /**
+     * {@code stopped} seals new registrations and prevents completing
+     * asynchronous repeating tasks from remaining queued after {@link #shutdown()}.
+     */
+    protected final AtomicBoolean stopped = new AtomicBoolean(false);
 
     /**
      * Creates an empty scheduler with a zero tick counter and the supplied
@@ -149,33 +154,30 @@ public class AllayScheduler implements Scheduler {
     }
 
     /**
-     * Cancels entries visible in the waiting queue and then clears that queue.
-     * Already submitted callbacks are absent from the queue and continue
-     * independently; their completion can enqueue repeating work after this
-     * method returns. Callers needing complete termination must coordinate those
-     * callbacks and further submissions themselves. Cancellation hook failures
-     * propagate and can prevent the final clear, while the caller-owned executor
-     * remains open regardless of this scheduler's queue contents.
+     * Marks this scheduler stopped and cancels every waiting entry drained from
+     * {@code queue}. In-flight asynchronous repeating tasks that finish
+     * concurrently observe {@code stopped} during finalization and cancel
+     * themselves instead of remaining queued.
      */
     @Override
     public void shutdown() {
-        // Running asynchronous entries are outside this queue, so this pass
-        // only cancels waiting work and does not establish an executor completion barrier.
-        queue.forEach(this::cancelTask);
-        queue.clear();
+        stopped.set(true);
+        RunningTaskInfo info;
+        while ((info = queue.poll()) != null) {
+            cancelTask(info);
+        }
     }
 
     /**
      * Invokes a dispatched callback and resolves its next lifecycle step.
      * Returning {@code false} requests cancellation; caught exceptions are
      * reported through the task's error hook before cancellation is attempted.
-     * Both hooks must return normally for their following bookkeeping to run.
      *
      * <p>
-     * The finalization path always clears the running flag. One-shot entries
-     * are cancelled there, whereas repeating entries are requeued even when
-     * already cancelled; the tick-side validity check subsequently discards
-     * those entries. An uncaught error still reaches this finalization path.
+     * Finalization clears the running flag and cancels one-shot, already
+     * cancelled, or post-shutdown entries. Active repeating entries reinsert
+     * themselves and recheck {@code stopped} afterward so a concurrent
+     * {@link #shutdown()} cannot leave a reinserted task stranded in {@code queue}.
      */
     protected void runTask(RunningTaskInfo info) {
         var task = info.getTask();
@@ -191,44 +193,51 @@ public class AllayScheduler implements Scheduler {
             cancelTask(info);
         } finally {
             info.setRunning(false);
-            // Requeue all repeating entries after completion, including cancelled
-            // ones; tick checks cancellation before dispatching a queued entry again.
-            if (!info.isRepeating()) {
+            if (!info.isRepeating() || info.isCancelled() || stopped.get()) {
                 cancelTask(info);
             } else {
                 addTask(info, false);
+                // Re-verify stopped after queue insertion so a concurrent shutdown drain
+                // that ran just before queue.offer cannot miss cancelling this task.
+                if (stopped.get() && queue.remove(info)) {
+                    cancelTask(info);
+                }
             }
         }
     }
 
     /**
-     * Marks an uncancelled entry and notifies its task before reducing the
-     * registration count. A previously visible cancellation flag suppresses
-     * repeated calls along sequential lifecycle paths. The check and update
-     * are separate operations, so concurrent callers are not guaranteed to
-     * notify or decrement exactly once. The flag is set before the hook to
-     * suppress reentrant cancellation; if that hook throws, the count decrement
-     * is skipped and the cancellation flag remains set.
+     * Atomically claims cancellation on {@code info}, invokes {@code onCancel()},
+     * and decrements {@code taskCount} once. Subsequent or racing calls return
+     * immediately without repeating either side effect.
      */
     protected void cancelTask(RunningTaskInfo info) {
-        if (info.isCancelled()) {
+        if (!info.markCancelled()) {
             return;
         }
-
-        // Publish cancellation before the user hook so reentrant cancellation
-        // observes it; bookkeeping still depends on that hook returning normally.
-        info.setCancelled(true);
-        info.getTask().onCancel();
-        taskCount.decrementAndGet();
+        try {
+            info.getTask().onCancel();
+        } finally {
+            // Decrement taskCount even if onCancel throws so registration accounting
+            // never leaks permanently after a faulty user cancellation hook.
+            taskCount.decrementAndGet();
+        }
     }
 
     /**
-     * Enqueues a newly created registration and adds it to the live count.
-     * Callers use this overload only for first admission; repeating callbacks reinsert
-     * their existing registration through the overload that skips counting.
+     * Enqueues a newly created registration and adds it to the live count, or
+     * cancels it immediately if {@link #shutdown()} has already been called.
      */
     protected void addTask(RunningTaskInfo taskInfo) {
+        if (stopped.get()) {
+            taskInfo.markCancelled();
+            taskInfo.getTask().onCancel();
+            return;
+        }
         addTask(taskInfo, true);
+        if (stopped.get() && queue.remove(taskInfo)) {
+            cancelTask(taskInfo);
+        }
     }
 
     /**

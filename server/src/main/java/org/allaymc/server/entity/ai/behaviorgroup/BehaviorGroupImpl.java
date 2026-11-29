@@ -15,6 +15,7 @@ import org.allaymc.api.entity.ai.route.RouteFinder;
 import org.allaymc.api.entity.ai.sensor.Sensor;
 import org.allaymc.api.entity.interfaces.EntityIntelligent;
 import org.allaymc.api.server.Server;
+import org.allaymc.server.concurrent.Channel;
 import org.allaymc.server.entity.ai.memory.MemoryStorageImpl;
 import org.joml.Vector3d;
 import org.joml.Vector3dc;
@@ -30,14 +31,12 @@ import java.util.*;
  * behavior stops through execution rather than repeated eligibility checks.
  *
  * <p>
- * AI processing queues sequential world work in {@code syncedActions}, which
- * the entity component drains during its sequential tick. Route searches run in
- * the server's virtual thread pool, while AI ticks consume the published route
- * and advance movement segments before controllers run. {@code routeFinding}
- * limits outstanding submissions, but search results are accepted without
- * checking whether the target changed. Callers must respect the entity tick
- * phases; the route fields and action queue do not provide general concurrent
- * access protection.
+ * AI processing publishes sequential world work into the concurrent
+ * {@code syncedActions} channel, which the entity component drains during its
+ * sequential tick. Route searches run in the server's virtual thread pool and
+ * publish completed paths to {@code pendingRoute}; AI ticks adopt that handoff
+ * before advancing movement segments so {@code route} and {@code nodeIndex}
+ * never change mid-read.
  *
  * @author daoge_cmd
  */
@@ -105,13 +104,17 @@ public class BehaviorGroupImpl implements BehaviorGroup {
      */
     protected volatile boolean routeFinding;
 
-    // route holds published search nodes, nodeIndex identifies the next node, and
-    // routeUpdateTick counts ticks with remaining nodes. Search completion replaces
-    // route and resets nodeIndex while AI ticks consume those fields.
+    // route holds the active waypoint list, nodeIndex identifies the next node,
+    // routeUpdateTick counts ticks with remaining nodes, and pendingRoute hands
+    // completed asynchronous searches to the AI tick before consumption.
     /**
-     * Latest published route nodes.
+     * Latest adopted route nodes owned by the AI tick.
      */
     protected transient List<Node> route;
+    /**
+     * Completed route published by the virtual search worker awaiting adoption.
+     */
+    protected transient volatile List<Node> pendingRoute;
     /**
      * Next unconsumed route index.
      */
@@ -161,11 +164,10 @@ public class BehaviorGroupImpl implements BehaviorGroup {
     protected transient EntityIntelligent entity;
 
     /**
-     * {@code syncedActions} retains deferred sequential work in insertion
-     * order. Parallel and sequential tick phases must coordinate access because
-     * the underlying {@code LinkedList} is not synchronized.
+     * {@code syncedActions} buffers deferred sequential world mutations across
+     * concurrent producers for one sequential entity-tick consumer.
      */
-    protected final Queue<Runnable> syncedActions = new LinkedList<>();
+    protected final Channel<Runnable> syncedActions = Channel.unbounded();
 
     /**
      * Assigns the entity and initializes fresh period counters and running
@@ -179,27 +181,20 @@ public class BehaviorGroupImpl implements BehaviorGroup {
     }
 
     /**
-     * Queues an action for a later sequential entity tick. Callers must obey
-     * the parallel-to-sequential tick handoff because this queue provides no
-     * synchronization for unrelated producers or consumers. A queued {@code
-     * null} ends the current drain without running later entries during that
-     * invocation.
+     * Publishes a non-{@code null} action into {@code syncedActions} for
+     * execution during the sequential entity tick.
      */
     public void addSyncedAction(Runnable action) {
-        syncedActions.offer(action);
+        syncedActions.trySend(Objects.requireNonNull(action, "action"));
     }
 
     /**
-     * Runs queued actions in order during the sequential entity tick. An action
-     * is removed before invocation; if it throws, remaining actions stay queued
-     * and the failure propagates. A queued {@code null} is removed and ends
-     * that drain.
+     * Drains and runs all currently buffered actions in FIFO order during the
+     * sequential entity tick. If an action throws, later buffered actions stay
+     * queued and the failure propagates.
      */
     public void processSyncedActions() {
-        Runnable action;
-        while ((action = syncedActions.poll()) != null) {
-            action.run();
-        }
+        syncedActions.drainAll(Runnable::run);
     }
 
     /**
@@ -431,6 +426,15 @@ public class BehaviorGroupImpl implements BehaviorGroup {
     protected void updateRoute(EntityIntelligent entity) {
         if (routeFinder == null) return;
 
+        var completedRoute = this.pendingRoute;
+        if (completedRoute != null) {
+            // Adopt the asynchronous search result on the AI tick thread so route
+            // and nodeIndex always advance together without mid-read replacement.
+            this.pendingRoute = null;
+            this.route = completedRoute;
+            this.nodeIndex = 0;
+        }
+
         Vector3dc moveTarget = memoryStorage.get(MemoryTypes.MOVE_TARGET);
         if (moveTarget == null) {
             entity.setMoveDirectionStart(null);
@@ -452,12 +456,12 @@ public class BehaviorGroupImpl implements BehaviorGroup {
         if ((routeUpdateRequired || !hasNextNode()) && !routeFinding) {
             routeUpdateRequired = false;
             routeFinding = true;
-            // Keep following the current route while this search runs. The completion
-            // publishes its result without checking whether moveTarget is still current.
+            // Keep following the current route while this search runs. Completion
+            // publishes an immutable list to pendingRoute for the next AI tick.
             Server.getInstance().getVirtualThreadPool().submit(() -> {
                 try {
-                    this.route = routeFinder.search(entity, moveTarget);
-                    this.nodeIndex = 0;
+                    var found = routeFinder.search(entity, moveTarget);
+                    this.pendingRoute = found != null ? List.copyOf(found) : List.of();
                 } finally {
                     routeFinding = false;
                 }

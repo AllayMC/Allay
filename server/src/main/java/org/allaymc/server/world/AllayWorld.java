@@ -1,7 +1,6 @@
 package org.allaymc.server.world;
 
 import com.google.common.base.Preconditions;
-import io.netty.util.internal.PlatformDependent;
 import lombok.Getter;
 import lombok.Setter;
 import lombok.extern.slf4j.Slf4j;
@@ -28,10 +27,12 @@ import org.allaymc.api.world.dimension.DimensionTypes;
 import org.allaymc.api.world.gamerule.GameRule;
 import org.allaymc.api.world.storage.WorldStorage;
 import org.allaymc.server.AllayServer;
+import org.allaymc.server.concurrent.Channel;
+import org.allaymc.server.concurrent.Mailbox;
+import org.allaymc.server.concurrent.ThreadGuard;
 import org.allaymc.server.network.processor.PacketProcessor;
 import org.allaymc.server.scheduler.AllayScheduler;
 import org.allaymc.server.utils.GameLoop;
-import org.allaymc.server.world.manager.AllayEntityManager;
 import org.cloudburstmc.protocol.bedrock.packet.BedrockPacket;
 import org.jetbrains.annotations.UnmodifiableView;
 import org.joml.Vector3i;
@@ -41,23 +42,22 @@ import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * {@code AllayWorld} coordinates one world's ticking, queued packet
- * processing, dimensions, clocks, and shutdown. Network receipt publishes
- * packet work into a single-consumer queue; the world loop handles that work
- * during ticks and idle callbacks. Each packet retains the processor selected
- * at receipt, while admission checks the player's current world and client
- * state before invoking its synchronous phase. This preserves dispatch
- * identity without treating queued membership as permission to handle a
- * disconnected or transferred player.
+ * processing, mailbox tasks, dimensions, clocks, and shutdown. Network receipt
+ * publishes packet work into a single-consumer {@link Channel} whose arrival
+ * signal coalesces loop wake-ups; the world loop drains both its task
+ * {@link Mailbox} and packet channel during ticks and idle callbacks. Each
+ * packet retains the processor selected at receipt, while admission checks the
+ * player's current world and client state before invoking its synchronous
+ * phase.
  *
  * <p>
- * Dimension ticks can run in parallel, but the world joins them before storage
+ * Dimension ticks can run in parallel while {@code inParallelDimensionPhase}
+ * marks the fan-out window, and the world joins them before storage
  * maintenance and the next idle phase. Shared metadata and lifecycle cleanup
- * belong to world execution; the atomic lifecycle value does not make every
- * field independently thread-safe. Shutdown publishes {@code STOPPING} and
- * wakes the loop, whose next tick stops admission before the stop callback
- * performs cleanup. {@code STOPPED} is published only after that cleanup
- * returns normally; an uncaught idle or cleanup failure can prevent
- * completion.
+ * belong to world execution guarded by {@link ThreadGuard}. Shutdown publishes
+ * {@code STOPPING} and wakes the loop, whose stop callback cancels pending
+ * packets, drains world and dimension mailboxes, unloads dimensions, and
+ * closes storage before publishing {@code STOPPED}.
  *
  * @author daoge_cmd
  */
@@ -108,10 +108,22 @@ public class AllayWorld implements World {
     protected final AllayWorldData worldData;
 
     /**
-     * {@code packetQueue} accepts work from multiple receipt threads and is
-     * drained by world execution during tick and idle callbacks.
+     * {@code packetQueue} accepts deferred packets from network receipt threads
+     * with coalesced loop wake-ups and is drained by world execution.
      */
-    protected final Queue<PacketQueueEntry> packetQueue;
+    protected final Channel<PacketQueueEntry> packetQueue;
+    /**
+     * {@code mailbox} executes cross-thread tasks confined to this world's
+     * serial execution phases.
+     */
+    @Getter
+    protected final Mailbox mailbox;
+    /**
+     * {@code inParallelDimensionPhase} marks the barrier window while multiple
+     * dimensions tick concurrently on worker pools.
+     */
+    @Getter
+    protected volatile boolean inParallelDimensionPhase;
 
     /**
      * {@code state} publishes lifecycle decisions across threads; {@code
@@ -199,7 +211,8 @@ public class AllayWorld implements World {
         this.worldData = (AllayWorldData) worldStorage.readWorldData();
         this.worldData.setWorld(this);
         this.worldData.increaseWorldStartCount();
-        this.packetQueue = PlatformDependent.newMpscQueue();
+        this.packetQueue = Channel.unbounded(this::wakeUp);
+        this.mailbox = new Mailbox("World #" + name, this::wakeUp);
         this.state = new AtomicReference<>(WorldState.STARTING);
         this.dimensionMap = new LinkedHashMap<>(3);
         this.scheduler = new AllayScheduler(Server.getInstance().getVirtualThreadPool());
@@ -250,7 +263,7 @@ public class AllayWorld implements World {
         }
 
         try {
-            tick(gameLoop.getTick());
+            ThreadGuard.runWithWorld(this, () -> tick(gameLoop.getTick()));
         } catch (Throwable throwable) {
             // A failed tick leaves completed mutations intact. Suppress its failure
             // so the loop can attempt later ticks rather than bypassing all
@@ -260,16 +273,17 @@ public class AllayWorld implements World {
     }
 
     /**
-     * Handles queued synchronous packets and entity lifecycle requests between
-     * world ticks. The loop invokes this callback after joined dimension work,
-     * allowing entity managers to drain their nonconcurrent membership
-     * operations without overlapping a normal dimension tick.
+     * Drains world mailbox tasks, synchronous packets, and dimension idle
+     * queues between world ticks under the world confinement scope.
      */
     private void idle() {
-        handleSyncPackets();
-        for (var dimension : this.dimensionMap.values()) {
-            ((AllayEntityManager) dimension.getEntityManager()).idle();
-        }
+        ThreadGuard.runWithWorld(this, () -> {
+            this.mailbox.drainAll();
+            handleSyncPackets();
+            for (var dimension : this.dimensionMap.values()) {
+                ((AllayDimension) dimension).idle();
+            }
+        });
     }
 
     /**
@@ -278,21 +292,16 @@ public class AllayWorld implements World {
      * running work or guarantee one callback per wakeup.
      */
     public void wakeUp() {
-        this.gameLoop.wakeUp();
+        var loop = this.gameLoop;
+        if (loop != null) {
+            loop.wakeUp();
+        }
     }
 
     /**
-     * Queues a packet's selected synchronous processor and wakes world
-     * execution. Receipt transfers the retained packet context to this queue;
-     * callers supply the processor already selected by the asynchronous phase
-     * rather than requesting selection again.
-     *
-     * <p>
-     * The queue accepts work independently of lifecycle state, and draining
-     * rechecks the player's current world and packet-capable client state.
-     * Those checks may discard queued work after a transfer or disconnect.
-     * Shutdown does not promise that every accepted entry will be drained
-     * before cleanup.
+     * Enqueues a packet's selected synchronous processor into {@code packetQueue},
+     * triggering a coalesced loop wake-up when accepted. Closed packet channels
+     * during world shutdown discard late submissions immediately.
      */
     public void addSyncPacketToQueue(
             Player player,
@@ -300,8 +309,7 @@ public class AllayWorld implements World {
             long time,
             PacketProcessor<BedrockPacket> processor
     ) {
-        this.packetQueue.offer(new PacketQueueEntry(player, packet, time, processor));
-        this.gameLoop.wakeUp();
+        this.packetQueue.trySend(new PacketQueueEntry(player, packet, time, processor));
     }
 
     /**
@@ -314,14 +322,14 @@ public class AllayWorld implements World {
      * <p>
      * A thrown lookup or handler failure stops this drain and is logged. The
      * polled entry is already consumed, while later entries remain queued for
-     * another drain. Callers serialize drains because the queue is designed
-     * for one consumer.
+     * another drain. Callers serialize drains because the channel has a single
+     * consumer.
      */
     protected void handleSyncPackets() {
         try {
             PacketQueueEntry entry;
             int count = 0;
-            while (count < MAX_PACKETS_HANDLE_COUNT_AT_ONCE && (entry = packetQueue.poll()) != null) {
+            while (count < MAX_PACKETS_HANDLE_COUNT_AT_ONCE && (entry = packetQueue.tryReceive()) != null) {
                 // A transfer can move the controlled entity after receipt. Discard
                 // the old world's entry instead of executing its processor against
                 // a player now owned by another world.
@@ -362,6 +370,7 @@ public class AllayWorld implements World {
      * without undoing dimensions that already completed.
      */
     protected void tick(long currentTick) {
+        this.mailbox.drainAll();
         checkFirstTick();
         handleSyncPackets();
 
@@ -376,10 +385,17 @@ public class AllayWorld implements World {
         // sharing one serialized execution interval per dimension.
         if (TICK_DIMENSION_IN_PARALLEL && dimensions.size() > 1) {
             var server = Server.getInstance();
-            Utils.forEachInParallel(
-                    dimensions, virtualTickingThread ? server.getVirtualThreadPool() : server.getComputeThreadPool(),
-                    dimension -> ((AllayDimension) dimension).tick(currentTick)
-            ).join();
+            this.inParallelDimensionPhase = true;
+            try {
+                Utils.forEachInParallel(
+                        dimensions, virtualTickingThread ? server.getVirtualThreadPool() : server.getComputeThreadPool(),
+                        dimension -> ((AllayDimension) dimension).tick(currentTick)
+                ).join();
+            } finally {
+                // Clear the parallel barrier flag even on failure so subsequent shutdown
+                // or world-thread cleanup regains serial world ownership.
+                this.inParallelDimensionPhase = false;
+            }
         } else {
             for (var dimension : dimensions) {
                 ((AllayDimension) dimension).tick(currentTick);
@@ -762,31 +778,30 @@ public class AllayWorld implements World {
     }
 
     /**
-     * Disconnects players, stops scheduling and dimensions, saves metadata,
-     * and closes world storage. The loop invokes this sequence after normal
-     * exit, when its world tick and idle callbacks have stopped. Dimension
-     * cleanup submits its own ordered chunk and entity persistence before the
-     * metadata write.
-     *
-     * <p>
-     * Only the successful end publishes {@code STOPPED}. There is no
-     * encompassing recovery or finally block, so an earlier failure leaves
-     * later cleanup and final publication unperformed. Light engine shutdown
-     * requests do not themselves join every calculation thread before the
-     * world sequence continues.
+     * Cancels inbound packets, drains world mailbox tasks, disconnects players,
+     * stops scheduling and dimensions, saves metadata, and closes world storage
+     * under the world confinement scope. Only normal completion publishes
+     * {@code STOPPED}; dimension shutdown joins light calculation workers
+     * before storage closure proceeds.
      */
     protected void shutdownReally() {
-        log.info(I18n.get().tr(TrKeys.ALLAY_WORLD_UNLOADING, name));
-        getPlayers().forEach(Player::disconnect);
-        // Finish dimension cleanup and its persistence requests before writing world
-        // metadata and closing the backend; a failure here deliberately prevents
-        // the later STOPPED publication in this uncaught sequence.
-        this.scheduler.shutdown();
-        this.dimensionMap.values().forEach(dimension -> ((AllayDimension) dimension).shutdown());
-        saveWorldData();
-        this.worldStorage.shutdown();
-        this.state.set(WorldState.STOPPED);
-        log.info(I18n.get().tr(TrKeys.ALLAY_WORLD_UNLOADED, name));
+        ThreadGuard.runWithWorld(this, () -> {
+            log.info(I18n.get().tr(TrKeys.ALLAY_WORLD_UNLOADING, name));
+            this.packetQueue.cancel();
+            this.mailbox.drainAll();
+            getPlayers().forEach(Player::disconnect);
+            // Finish dimension cleanup and its persistence requests before writing world
+            // metadata and closing the backend; a failure here deliberately prevents
+            // the later STOPPED publication in this uncaught sequence.
+            this.scheduler.shutdown();
+            this.mailbox.close();
+            this.mailbox.drainAll();
+            this.dimensionMap.values().forEach(dimension -> ((AllayDimension) dimension).shutdown());
+            saveWorldData();
+            this.worldStorage.shutdown();
+            this.state.set(WorldState.STOPPED);
+            log.info(I18n.get().tr(TrKeys.ALLAY_WORLD_UNLOADED, name));
+        });
     }
 
     /**

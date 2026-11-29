@@ -15,15 +15,14 @@ import org.allaymc.api.world.chunk.Chunk;
 import org.allaymc.api.world.chunk.ChunkLoader;
 import org.allaymc.api.world.manager.ChunkManager;
 import org.allaymc.server.AllayServer;
+import org.allaymc.server.concurrent.Channel;
+import org.allaymc.server.concurrent.ChannelWorker;
 import org.joml.Vector3i;
 
 import java.util.Collection;
 import java.util.Comparator;
 import java.util.Objects;
 import java.util.Set;
-import java.util.concurrent.BlockingQueue;
-import java.util.concurrent.LinkedBlockingQueue;
-import java.util.concurrent.atomic.AtomicBoolean;
 
 import static org.allaymc.server.ServerSettings.WorldSettings.ChunkSendingStrategy.ASYNC;
 
@@ -342,87 +341,58 @@ public final class ChunkLoaderHolder {
     }
 
     /**
-     * {@code AsyncChunkSender} delivers admitted chunks from a blocking queue
-     * on one virtual thread.
-     * Shutdown discards queued work and interrupts the sender without waiting
-     * for an in-flight callback.
+     * {@code AsyncChunkSender} delivers admitted chunks from an unbounded
+     * {@link Channel} on one managed virtual-thread {@link ChannelWorker}.
+     * Stopping cancels the channel so queued chunks are discarded and new
+     * submissions are rejected immediately.
      */
     private class AsyncChunkSender {
 
         /**
-         * {@code chunkSendingQueue} retains shared chunks awaiting delivery.
-         * {@code stop()} discards queued entries without undoing the holder's
-         * {@code sentChunks} membership.
+         * {@code worker} owns the single-consumer chunk delivery channel and
+         * virtual thread; {@code stop()} cancels pending entries without undoing
+         * the holder's {@code sentChunks} membership.
          */
-        private final BlockingQueue<Chunk> chunkSendingQueue;
-        /**
-         * {@code isRunning} publishes whether the sender should take another
-         * chunk. Clearing this flag does not cancel a callback already running.
-         */
-        private final AtomicBoolean isRunning;
-        /**
-         * {@code senderThread} performs virtual-thread delivery and receives
-         * interruption on {@code stop()}. The owning holder receives neither a
-         * join nor a completion future.
-         */
-        private final Thread senderThread;
+        private final ChannelWorker<Chunk> worker;
 
         /**
-         * Starts a virtual thread that takes queued chunks and delivers them
-         * through the captured player controller. The running flag is checked
-         * before each take, while interruption exits the thread without
-         * retrying the interrupted operation. Other delivery exceptions are not
-         * caught and can terminate the sender with queued work remaining.
-         * Construction assumes an actual player exists; the enclosing holder
-         * must call {@code stop()} when its registration ends.
+         * Starts a named virtual-thread worker that consumes admitted chunks
+         * and delivers them through the captured player controller. Per-chunk
+         * callback failures are logged by {@link ChannelWorker} so isolated
+         * encoding errors do not terminate subsequent chunk delivery.
          */
         public AsyncChunkSender() {
-            this.chunkSendingQueue = new LinkedBlockingQueue<>();
-            this.isRunning = new AtomicBoolean(true);
-            // The blocking queue separates manager admission from player
-            // delivery; only interruption is handled here, so other callback
-            // failures terminate this sender without draining its remaining
-            // work.
-            this.senderThread = Thread.ofVirtual().start(() -> {
-                while (isRunning.get()) {
-                    try {
-                        player.viewChunk(chunkSendingQueue.take());
-                    } catch (InterruptedException e) {
-                        // An interrupt is the sender's shutdown signal, so this
-                        // catch exits rather than requeuing the removed item or
-                        // waiting for another chunk.
-                        return;
-                    }
-                }
-            });
+            Channel<Chunk> channel = Channel.unbounded();
+            this.worker = ChannelWorker.start(
+                    "Async Chunk Sender #" + player.getOriginName(),
+                    true,
+                    channel,
+                    player::viewChunk
+            );
         }
 
         /**
-         * Appends shared chunk references for later delivery by the sender
-         * thread. Submission neither waits for delivery nor checks the running
-         * flag, so callers must stop submitting when the holder is removed.
+         * Publishes shared chunk references for asynchronous delivery until the
+         * batch finishes or a closed channel rejects further entries.
          */
         public void addChunkToSendingQueue(Collection<Chunk> chunks) {
-            chunkSendingQueue.addAll(chunks);
+            var channel = worker.channel();
+            for (var chunk : chunks) {
+                if (!channel.trySend(chunk)) {
+                    // Stop iterating once stop() has closed the channel so post-removal
+                    // submissions cannot retain chunk references in a dead sender.
+                    break;
+                }
+            }
         }
 
         /**
-         * Requests termination by clearing the run flag, discarding queued
-         * chunks, and interrupting the sender. No join occurs, so callers
-         * cannot infer that a player callback already in progress has
-         * completed. A sender blocked in queue removal exits through its
-         * interruption handler, whereas a callback already running observes no
-         * forced rollback. Submissions do not inspect {@code isRunning}, so the
-         * owning holder must prevent new chunks from entering the queue once
-         * cleanup begins.
+         * Cancels the delivery channel and interrupts the virtual sender thread.
+         * Buffered chunks are discarded on the worker's exit path without
+         * blocking the calling dimension tick on an in-flight callback.
          */
         public void stop() {
-            // Clear the flag before discarding pending work and interrupting a
-            // blocked take; this ordering prevents normal continuation but
-            // cannot undo an already running delivery.
-            isRunning.set(false);
-            chunkSendingQueue.clear();
-            senderThread.interrupt();
+            worker.shutdownNow();
         }
     }
 

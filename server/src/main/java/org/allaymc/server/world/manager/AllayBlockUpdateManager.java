@@ -1,6 +1,5 @@
 package org.allaymc.server.world.manager;
 
-import io.netty.util.internal.PlatformDependent;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.allaymc.api.block.data.BlockFace;
@@ -12,9 +11,9 @@ import org.allaymc.api.math.position.Position3i;
 import org.allaymc.api.world.Dimension;
 import org.allaymc.api.world.gamerule.GameRule;
 import org.allaymc.api.world.manager.BlockUpdateManager;
+import org.allaymc.server.concurrent.Channel;
+import org.allaymc.server.concurrent.ThreadGuard;
 import org.joml.Vector3ic;
-
-import java.util.Queue;
 
 /**
  * {@code AllayBlockUpdateManager} schedules
@@ -50,17 +49,18 @@ public class AllayBlockUpdateManager implements BlockUpdateManager {
      */
     protected final Dimension dimension;
     /**
-     * {@code neighborUpdates} queues incoming requests and retains their
+     * {@code neighborUpdates} buffers incoming requests and retains their
      * position references. A single tick consumer drains bounded batches from
-     * this concurrent queue.
+     * this channel.
      */
-    protected final Queue<NeighborUpdate> neighborUpdates = PlatformDependent.newMpscQueue();
+    protected final Channel<NeighborUpdate> neighborUpdates = Channel.unbounded();
 
     /**
      * Processes the bounded neighbor-update batch for the current dimension
-     * tick.
+     * tick under the dimension confinement check.
      */
     public void tick() {
+        ThreadGuard.ensureDimensionContext(dimension, "AllayBlockUpdateManager.tick");
         tickNeighborUpdates();
     }
 
@@ -135,17 +135,17 @@ public class AllayBlockUpdateManager implements BlockUpdateManager {
      */
     @Override
     public void neighborBlockUpdate(Vector3ic pos, Vector3ic changedNeighbour, BlockFace blockFace, BlockState oldNeighborState) {
-        neighborUpdates.add(new NeighborUpdate(pos, changedNeighbour, blockFace, oldNeighborState));
+        neighborUpdates.trySend(new NeighborUpdate(pos, changedNeighbour, blockFace, oldNeighborState));
     }
 
     /**
-     * Processes at most the captured initial queue size and the configured
+     * Processes at most the captured initial channel size and the configured
      * per-tick cap. A consumed entry resolves current primary and secondary
      * states, dispatches the primary event and behavior, then handles the
      * secondary layer only when its behavior is liquid. Event cancellation
      * returns from the whole method rather than skipping just that entry.
-     * Remaining entries stay queued, while the consumed entry and any completed
-     * primary behavior are not restored.
+     * Remaining entries stay buffered, while the consumed entry and any
+     * completed primary behavior are not restored.
      */
     protected void tickNeighborUpdates() {
         int count = 0;
@@ -154,7 +154,7 @@ public class AllayBlockUpdateManager implements BlockUpdateManager {
         // indefinitely during the same tick.
         int initialNeighborUpdateCount = neighborUpdates.size();
         NeighborUpdate update;
-        while (count < initialNeighborUpdateCount && count < MAX_NEIGHBOR_UPDATE_PER_TICK && (update = neighborUpdates.poll()) != null) {
+        while (count < initialNeighborUpdateCount && count < MAX_NEIGHBOR_UPDATE_PER_TICK && (update = neighborUpdates.tryReceive()) != null) {
             var blockFace = update.blockFace();
             var pos = update.pos();
             var neighborPos = update.neighborPos();

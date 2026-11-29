@@ -5,7 +5,6 @@ import eu.okaeri.configs.ConfigManager;
 import eu.okaeri.configs.OkaeriConfig;
 import eu.okaeri.configs.annotation.Comment;
 import eu.okaeri.configs.annotation.CustomKey;
-import it.unimi.dsi.fastutil.objects.Object2ObjectOpenHashMap;
 import lombok.Getter;
 import lombok.experimental.Accessors;
 import org.allaymc.api.eventbus.event.server.*;
@@ -14,9 +13,12 @@ import org.allaymc.api.player.ClientState;
 import org.allaymc.api.player.Player;
 import org.allaymc.api.player.PlayerManager;
 import org.allaymc.api.server.Server;
+import org.allaymc.api.server.ServerState;
 import org.allaymc.api.utils.AllayStringUtils;
 import org.allaymc.api.utils.TextFormat;
+import org.allaymc.api.world.WorldState;
 import org.allaymc.server.AllayServer;
+import org.allaymc.server.concurrent.ThreadGuard;
 import org.allaymc.server.network.AllayNetworkInterface;
 import org.allaymc.server.network.AllayNetworkManager;
 import org.allaymc.server.utils.Utils;
@@ -28,6 +30,9 @@ import java.util.Collections;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.TimeUnit;
 
 /**
  * {@code AllayPlayerManager} tracks online player connections and manages storage,
@@ -37,13 +42,12 @@ import java.util.UUID;
  * dispatch their own cancellable events before changing the corresponding policy.
  *
  * <p>
- * Online membership is keyed by resolved UUID. Adding a duplicate identity replaces
- * the map entry before disconnecting its former connection, and removal checks
- * object identity so the old connection cannot delete the replacement entry. The
- * synchronized add and remove methods protect that membership sequence, but other
- * reads and mutations do not share the same synchronization. Callers must therefore
- * preserve the server's execution discipline rather than treating the whole manager
- * as thread-safe.
+ * Online membership is keyed by resolved UUID in a {@link ConcurrentHashMap} so
+ * concurrent readers, server ticks, and administrative queries can traverse
+ * {@code players} safely without risking map corruption. Synchronized
+ * {@link #addPlayer(Player)} and {@link #removePlayer(Player)} serialize
+ * duplicate-identity replacement, while disconnect persistence waits for
+ * dimension detachment so NBT serialization does not race active entity ticks.
  *
  * @author daoge_cmd
  */
@@ -109,18 +113,18 @@ public class AllayPlayerManager implements PlayerManager {
         this.playerStorage = playerStorage;
         this.networkManager = networkManager;
         this.maxPlayerCount = AllayServer.getSettings().genericSettings().maxPlayerCount();
-        this.players = new Object2ObjectOpenHashMap<>();
+        this.players = new ConcurrentHashMap<>();
         this.banInfo = ConfigManager.create(BanInfo.class, org.allaymc.server.utils.Utils.createConfigInitializer(Path.of(BAN_INFO_FILE_NAME)));
         this.whitelist = ConfigManager.create(Whitelist.class, Utils.createConfigInitializer(Path.of(WHITELIST_FILE_NAME)));
         this.operators = ConfigManager.create(Operators.class, Utils.createConfigInitializer(Path.of(OPERATORS_FILE_NAME)));
     }
 
     /**
-     * Ticks player storage before ticking each registered connection for the current
-     * server tick. Callers must coordinate membership changes because this iteration
-     * uses the mutable player map directly.
+     * Ticks player storage before ticking each registered connection on the
+     * server main thread.
      */
     public void tick(long currentTick) {
+        ThreadGuard.ensureServerThread("AllayPlayerManager.tick");
         this.playerStorage.tick(currentTick);
         this.players.values().forEach(player -> ((AllayPlayer) player).tick(currentTick));
     }
@@ -508,11 +512,30 @@ public class AllayPlayerManager implements PlayerManager {
             // Request dimension-level removal so its player set and chunk loader are cleaned up along
             // with the entity, rather than removing only the entity manager entry.
             var dimension = entity.getDimension();
-            if (dimension != null) {
-                ((AllayDimension) dimension).removePlayer(player);
+            if (dimension instanceof AllayDimension allayDimension) {
+                boolean serverRunning = server.getState() == ServerState.RUNNING;
+                boolean worldRunning = allayDimension.getWorld().getState() == WorldState.RUNNING;
+                if (serverRunning && worldRunning && !ThreadGuard.isInDimensionContext(allayDimension)) {
+                    // Defer player-data serialization to the dimension removal callback so
+                    // network disconnect threads do not read entity NBT during an active tick.
+                    allayDimension.removePlayer(player, () -> this.playerStorage.savePlayerData(player));
+                } else if (!ThreadGuard.isInDimensionContext(allayDimension) && worldRunning) {
+                    // Server shutdown closes playerStorage before worldPool. Await dimension
+                    // detachment here so the final save observes a detached entity before teardown.
+                    var detached = new CompletableFuture<Void>();
+                    allayDimension.removePlayer(player, () -> detached.complete(null));
+                    detached.orTimeout(5, TimeUnit.SECONDS).exceptionally($ -> null).join();
+                    this.playerStorage.savePlayerData(player);
+                } else {
+                    allayDimension.removePlayer(player);
+                    this.playerStorage.savePlayerData(player);
+                }
+            } else {
+                if (dimension != null) {
+                    ((AllayDimension) dimension).removePlayer(player);
+                }
+                this.playerStorage.savePlayerData(player);
             }
-            
-            this.playerStorage.savePlayerData(player);
             broadcastPlayerListChange(player, false);
         }
 

@@ -22,6 +22,7 @@ import org.allaymc.api.scoreboard.ScoreboardManager;
 import org.allaymc.api.server.Server;
 import org.allaymc.api.server.ServerState;
 import org.allaymc.api.utils.TextFormat;
+import org.allaymc.server.concurrent.ThreadGuard;
 import org.allaymc.server.eventbus.AllayEventBus;
 import org.allaymc.server.network.AllayNetworkManager;
 import org.allaymc.server.network.AllayRakNetInterface;
@@ -222,11 +223,13 @@ public final class AllayServer implements Server {
     }
 
     /**
-     * Publishes {@code RUNNING} when the main loop starts and optionally starts console
-     * input. A virtual console thread is created only when {@code System.console()} is
-     * available; no separate console thread is tracked for joining here.
+     * Binds the server thread for runtime confinement diagnostics, publishes
+     * {@code RUNNING}, and optionally starts console input. A virtual console
+     * thread is created only when {@code System.console()} is available; no
+     * separate console thread is tracked for joining here.
      */
     private void onServerStart() {
+        ThreadGuard.bindServerThread(Thread.currentThread());
         this.state.set(ServerState.RUNNING);
 
         if (System.console() != null) {
@@ -237,9 +240,10 @@ public final class AllayServer implements Server {
     }
 
     /**
-     * Runs shutdown cleanup and logs any uncaught failure from the sequence.
-     * A failure aborts the remaining cleanup rather than retrying it, and may
-     * leave state at {@code STOPPING} instead of reaching {@code STOPPED}.
+     * Runs shutdown cleanup, clears the server-thread confinement binding, and
+     * logs any uncaught failure from the sequence. A failure aborts the remaining
+     * cleanup rather than retrying it, and may leave state at {@code STOPPING}
+     * instead of reaching {@code STOPPED}.
      */
     private void onServerStop() {
         try {
@@ -248,6 +252,8 @@ public final class AllayServer implements Server {
             // The loop is already exiting, so report cleanup failure without
             // restarting it; unexecuted cleanup stages and lifecycle state remain unchanged.
             log.error("Error while stopping the server", throwable);
+        } finally {
+            ThreadGuard.bindServerThread(null);
         }
     }
 
@@ -282,9 +288,12 @@ public final class AllayServer implements Server {
         var ctx = (LoggerContext) LogManager.getContext(false);
         var log4jConfig = ctx.getConfiguration();
         var loggerConfig = log4jConfig.getLoggerConfig(LogManager.ROOT_LOGGER_NAME);
-        if (SETTINGS.genericSettings().debug() && Level.DEBUG.isLessSpecificThan(loggerConfig.getLevel())) {
-            loggerConfig.setLevel(Level.DEBUG);
-            ctx.updateLoggers();
+        if (SETTINGS.genericSettings().debug()) {
+            ThreadGuard.setEnabled(true);
+            if (Level.DEBUG.isLessSpecificThan(loggerConfig.getLevel())) {
+                loggerConfig.setLevel(Level.DEBUG);
+                ctx.updateLoggers();
+            }
         }
 
         // Signal handling requests cleanup on the server loop and waits for its
