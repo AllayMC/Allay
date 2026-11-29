@@ -94,8 +94,8 @@ public final class ThreadGuard {
 
     /**
      * Records or clears the active server main-loop thread used by
-     * {@link #ensureServerThread()}. Passing {@code null} clears the binding after
-     * server shutdown finishes.
+     * {@link #ensureServerThread(String)}. Passing {@code null} clears the binding
+     * after server shutdown finishes.
      *
      * @param thread active server loop thread, or {@code null} when stopped
      */

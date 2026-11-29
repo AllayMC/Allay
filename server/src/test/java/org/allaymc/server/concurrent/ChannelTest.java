@@ -177,4 +177,66 @@ class ChannelTest {
         channel.clear();
         assertTrue(channel.isEmpty());
     }
+
+    /**
+     * Parks two producers behind a full two-slot bounded channel, then
+     * interrupts the head waiter right as the consumer frees one slot. The
+     * aborted head producer must relay the wakeup baton so the second producer
+     * unblocks and publishes its element instead of stalling indefinitely.
+     */
+    @Test
+    void interruptedBoundedProducerRelaysWakeupToSubsequentWaiter() throws Exception {
+        Channel<Integer> channel = Channel.bounded(2);
+        assertTrue(channel.trySend(10));
+        assertTrue(channel.trySend(20));
+        assertFalse(channel.trySend(99));
+
+        AtomicInteger p1Outcome = new AtomicInteger(0);
+        Thread p1 = Thread.ofPlatform().name("bounded-producer-1").start(() -> {
+            try {
+                p1Outcome.set(channel.send(30) ? 1 : -1);
+            } catch (InterruptedException e) {
+                p1Outcome.set(2);
+                Thread.currentThread().interrupt();
+            }
+        });
+        awaitParkedInSend(p1);
+
+        AtomicInteger p2Outcome = new AtomicInteger(0);
+        Thread p2 = Thread.ofPlatform().name("bounded-producer-2").start(() -> {
+            try {
+                p2Outcome.set(channel.send(40) ? 1 : -1);
+            } catch (InterruptedException e) {
+                p2Outcome.set(2);
+                Thread.currentThread().interrupt();
+            }
+        });
+        awaitParkedInSend(p2);
+
+        // Interrupt the head waiter and drain one slot so p1 aborts without
+        // publishing and must pass the freed-capacity wakeup baton to p2.
+        p1.interrupt();
+        assertEquals(10, channel.tryReceive());
+
+        p1.join(5_000);
+        p2.join(5_000);
+        assertFalse(p1.isAlive());
+        assertFalse(p2.isAlive());
+        assertEquals(2, p1Outcome.get());
+        assertEquals(1, p2Outcome.get());
+        assertEquals(20, channel.tryReceive());
+        assertEquals(40, channel.tryReceive());
+    }
+
+    /**
+     * Waits until {@code thread} enters {@link Thread.State#WAITING} inside
+     * {@link Channel#send(Object)} so waiter queue order is deterministic.
+     */
+    private static void awaitParkedInSend(Thread thread) throws InterruptedException {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+        while (thread.getState() != Thread.State.WAITING && System.nanoTime() < deadline) {
+            Thread.sleep(2);
+        }
+        assertEquals(Thread.State.WAITING, thread.getState());
+    }
 }

@@ -121,6 +121,27 @@ class ChunkHolderConcurrencyTest {
     }
 
     /**
+     * Constructs a standalone chunk manager on a dimension with no initialized
+     * dimension type and invokes {@link AllayChunkManager#getOrLoadChunk(int, int)}
+     * after shutdown. Fallback mailbox naming must tolerate {@code null}
+     * metadata, and post-shutdown load requests for absent coordinates must
+     * fail immediately without issuing new storage reads.
+     */
+    @Test
+    void shutdownRejectsNewChunkLoadsAndFallbackMailboxToleratesNullDimensionType() {
+        Dimension uninitializedDimension = mock(Dimension.class);
+        WorldGenerator generator = mock(WorldGenerator.class);
+        WorldStorage storage = mock(WorldStorage.class);
+
+        AllayChunkManager manager = new AllayChunkManager(uninitializedDimension, generator, storage);
+        manager.shutdown();
+
+        CompletableFuture<Chunk> lateLoad = manager.getOrLoadChunk(9, 9);
+        assertTrue(lateLoad.isCompletedExceptionally());
+        assertNull(manager.getChunkHolder(9, 9));
+    }
+
+    /**
      * {@code LoadEventRecorder} is a public event listener recording the thread
      * that delivers {@link ChunkLoadEvent} for a target test dimension.
      */

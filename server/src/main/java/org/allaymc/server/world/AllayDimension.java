@@ -9,6 +9,7 @@ import org.allaymc.api.block.dto.PlayerInteractInfo;
 import org.allaymc.api.block.type.BlockState;
 import org.allaymc.api.entity.Entity;
 import org.allaymc.api.entity.EntityInitInfo;
+import org.allaymc.api.entity.EntityState;
 import org.allaymc.api.entity.interfaces.EntityPlayer;
 import org.allaymc.api.entity.type.EntityTypes;
 import org.allaymc.api.eventbus.event.block.BlockBreakEvent;
@@ -67,8 +68,8 @@ import static org.allaymc.api.block.type.BlockTypes.*;
  * behavior before placement behavior to avoid retaining an incompatible block
  * entity. Main-layer changes update the point-of-interest index after the
  * block write. Shutdown cancels and joins light calculation workers first,
- * then batches chunk cleanup, closes {@code mailbox}, and flushes entity
- * cleanup so unload callbacks finish before world storage closes.
+ * then batches chunk and entity cleanup before closing and draining
+ * {@code mailbox} so unload callbacks finish before world storage closes.
  *
  * @author daoge_cmd | Cool_Loong
  */
@@ -165,7 +166,9 @@ public class AllayDimension implements Dimension {
 
     /**
      * Starts this dimension's light engine calculation workers when
-     * calculation is enabled.
+     * calculation is enabled. Callers must invoke this lifecycle hook at most
+     * once; repeated calls on an active calculating engine throw
+     * {@link IllegalStateException}.
      */
     public void startTick() {
         this.lightEngine.startTick();
@@ -239,12 +242,11 @@ public class AllayDimension implements Dimension {
             world.getWorldStorage().startBatchWrite();
             try {
                 this.chunkManager.shutdown();
+                // Keep mailbox open until entityManager.shutdown() finishes queuing and
+                // draining its persistent-entity removals inside the same batch window.
+                this.entityManager.shutdown();
                 this.mailbox.close();
                 this.mailbox.drainAll();
-                // Chunk unload hooks queue entity persistence checks. Shut down the
-                // entity manager afterward so its queue drain can include those
-                // requests before the backend batch is flushed.
-                this.entityManager.shutdown();
             } finally {
                 world.getWorldStorage().flushBatchWrite();
             }
@@ -273,7 +275,7 @@ public class AllayDimension implements Dimension {
         var entity = Preconditions.checkNotNull(player.getControlledEntity());
         if (!ThreadGuard.isInDimensionContext(this)) {
             // Marshal off-thread player admission onto mailbox so non-concurrent
-            // chunk-loader maps and entity admission transition on the owner thread.
+            // ChunkLoaderHolder state and entity admission transition on the owner thread.
             this.mailbox.execute(() -> addPlayer(player, runnable));
             return;
         }
@@ -329,10 +331,9 @@ public class AllayDimension implements Dimension {
             }
             return;
         }
-        if (entity.isSpawned()) {
-            // Respawn can reach this method after death already unloaded the entity.
-            // Only a still-spawned entity needs deferred removal through the
-            // manager; the other path must invoke its callback directly.
+        if (entity.isSpawned() || entity.getState() == EntityState.SPAWNED_LATER) {
+            // Route both spawned and pending-spawn entities through entityManager so
+            // rapid join-and-quit sequences remain ordered on the shared mailbox.
             this.entityManager.removeEntity(entity, runnable);
             this.chunkManager.removeChunkLoader(entity);
             this.players.remove(player);

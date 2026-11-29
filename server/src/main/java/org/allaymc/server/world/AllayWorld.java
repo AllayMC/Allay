@@ -38,6 +38,9 @@ import org.jetbrains.annotations.UnmodifiableView;
 import org.joml.Vector3i;
 
 import java.util.*;
+import java.util.concurrent.CancellationException;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
 import java.util.concurrent.atomic.AtomicReference;
 
 /**
@@ -180,6 +183,11 @@ public class AllayWorld implements World {
      * cleared before loader installation or asynchronous spawn search begins.
      */
     protected boolean firstTick;
+    /**
+     * {@code spawnPointFuture} tracks an asynchronous initial spawn-point
+     * search so world shutdown can await its exit before closing storage.
+     */
+    protected volatile CompletableFuture<Void> spawnPointFuture;
     /**
      * {@code runtimeOnly} controls whether the pool includes this world in
      * saved startup settings; ordinary world persistence remains enabled.
@@ -439,23 +447,43 @@ public class AllayWorld implements World {
         // Search outside world execution because suitable-ground lookup can load
         // chunks before its result is scheduled for metadata mutation.
         if (this.worldData.getWorldStartCount() == 1 && !isSafeStandingPos(new Position3i(worldData.getSpawnPoint(), overworld))) {
+            var searchDone = new CompletableFuture<Void>();
+            this.spawnPointFuture = searchDone;
             Thread.ofVirtual().name("Spawn Point Finding Thread #" + name).start(() -> {
-                var newSpawnPoint = overworld.findSuitableGroundPosAround(this::isSafeStandingPos, 0, 0, 32);
-                // No suitable candidate still needs a usable spawn proposal. Load
-                // the origin column before choosing the height above its surface.
-                if (newSpawnPoint == null) {
-                    log.warn("Cannot find a safe spawn point in the overworld dimension of world {}", name);
-                    overworld.getChunkManager().getOrLoadChunk(0, 0);
-                    newSpawnPoint = new Vector3i(0, overworld.getHeight(0, 0) + 1, 0);
+                try {
+                    if (getState() != WorldState.RUNNING) {
+                        return;
+                    }
+                    var newSpawnPoint = overworld.findSuitableGroundPosAround(this::isSafeStandingPos, 0, 0, 32);
+                    if (getState() != WorldState.RUNNING) {
+                        return;
+                    }
+                    // No suitable candidate still needs a usable spawn proposal. Load
+                    // the origin column before choosing the height above its surface.
+                    if (newSpawnPoint == null) {
+                        log.warn("Cannot find a safe spawn point in the overworld dimension of world {}", name);
+                        overworld.getChunkManager().getOrLoadChunk(0, 0).join();
+                        newSpawnPoint = new Vector3i(0, overworld.getHeight(0, 0) + 1, 0);
+                    }
+                    var finalNewSpawnPoint = newSpawnPoint;
+                    overworld.getWorld().getScheduler().runLater(this, () -> {
+                        // Publish the search result through world scheduling because
+                        // worldData setters dispatch events against shared mutable world
+                        // state rather than providing independent synchronization.
+                        this.worldData.setSpawnPoint(finalNewSpawnPoint);
+                        log.info("Spawn point for world {} is set to {}, {}, {}", name, finalNewSpawnPoint.x(), finalNewSpawnPoint.y(), finalNewSpawnPoint.z());
+                    });
+                } catch (CancellationException | CompletionException e) {
+                    // Suppress expected chunk-load cancellation when shutdown interrupts
+                    // discovery; log unexpected failures while the world remains running.
+                    if (getState() == WorldState.RUNNING) {
+                        log.error("Error while finding safe spawn point for world {}", name, e);
+                    }
+                } catch (Throwable t) {
+                    log.error("Error while finding safe spawn point for world {}", name, t);
+                } finally {
+                    searchDone.complete(null);
                 }
-                var finalNewSpawnPoint = newSpawnPoint;
-                overworld.getWorld().getScheduler().runLater(this, () -> {
-                    // Publish the search result through world scheduling because
-                    // worldData setters dispatch events against shared mutable world
-                    // state rather than providing independent synchronization.
-                    this.worldData.setSpawnPoint(finalNewSpawnPoint);
-                    log.info("Spawn point for world {} is set to {}, {}, {}", name, finalNewSpawnPoint.x(), finalNewSpawnPoint.y(), finalNewSpawnPoint.z());
-                });
             });
         }
     }
@@ -797,6 +825,12 @@ public class AllayWorld implements World {
             this.mailbox.close();
             this.mailbox.drainAll();
             this.dimensionMap.values().forEach(dimension -> ((AllayDimension) dimension).shutdown());
+            var pendingSpawnSearch = this.spawnPointFuture;
+            if (pendingSpawnSearch != null) {
+                // Join any background spawn discovery after chunk shutdown cancels pending
+                // chunk futures so storage is never read after worldStorage.shutdown().
+                pendingSpawnSearch.join();
+            }
             saveWorldData();
             this.worldStorage.shutdown();
             this.state.set(WorldState.STOPPED);

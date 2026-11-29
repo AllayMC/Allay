@@ -44,10 +44,11 @@ import java.util.concurrent.TimeUnit;
  * <p>
  * Online membership is keyed by resolved UUID in a {@link ConcurrentHashMap} so
  * concurrent readers, server ticks, and administrative queries can traverse
- * {@code players} safely without risking map corruption. Synchronized
- * {@link #addPlayer(Player)} and {@link #removePlayer(Player)} serialize
- * duplicate-identity replacement, while disconnect persistence waits for
- * dimension detachment so NBT serialization does not race active entity ticks.
+ * {@code players} safely without risking map corruption. {@link #addPlayer(Player)}
+ * replaces duplicate identities atomically via {@code put}, while
+ * {@link #removePlayer(Player)} uses two-argument {@code remove(uuid, player)}
+ * without holding a manager monitor across quit events, dimension mailbox
+ * waits, or player-storage writes.
  *
  * @author daoge_cmd
  */
@@ -102,6 +103,12 @@ public class AllayPlayerManager implements PlayerManager {
      * Maximum advertised online player count.
      */
     protected int maxPlayerCount;
+    /**
+     * {@code playerCountLock} serializes advertised online-count reads and
+     * interface updates so concurrent joins and disconnects publish the latest
+     * map size in order.
+     */
+    private final Object playerCountLock = new Object();
 
     /**
      * Creates the player manager with the supplied storage and network managers. The
@@ -447,20 +454,18 @@ public class AllayPlayerManager implements PlayerManager {
 
     /**
      * Registers a spawned player under its persistent UUID and announces its
-     * membership to other players. The caller must provide initialized login data
-     * and a controlled entity; synchronization serializes this registration against
-     * other add and remove calls.
+     * membership to other players without holding a coarse manager lock across
+     * network or event callbacks.
      *
      * <p>
-     * A duplicate UUID replaces the old map entry before the old connection is
-     * disconnected. That ordering lets identity-checked removal preserve the new
-     * connection. The method updates advertisements and message-channel membership
-     * before broadcasting the list addition; the joining client receives its
-     * complete player list later during full-join synchronization.
+     * A duplicate UUID atomically replaces the prior map entry via
+     * {@link ConcurrentHashMap#put(Object, Object)} before the displaced
+     * connection is disconnected, ensuring its identity-checked removal preserves
+     * the new connection.
      */
-    public synchronized void addPlayer(Player player) {
+    public void addPlayer(Player player) {
         var previous = this.players.put(player.getLoginData().getUuid(), player);
-        if (previous != null) {
+        if (previous != null && previous != player) {
             // Disconnect the displaced connection after publishing the replacement; its identity-checked
             // removal must not delete the newly registered connection with the same UUID.
             previous.disconnect(TrKeys.MC_DISCONNECTIONSCREEN_BODY_LOGGEDINELSEWHERE);
@@ -474,19 +479,20 @@ public class AllayPlayerManager implements PlayerManager {
     }
 
     /**
-     * Removes a disconnected player's memberships and saves its final data when its
-     * previous state reached spawning. The current map entry is removed only when it
-     * still refers to this connection, preserving a replacement connection with the
-     * same UUID.
+     * Removes a disconnected player's memberships and persists its final data
+     * when its previous state reached spawning. Atomic two-argument
+     * {@link ConcurrentHashMap#remove(Object, Object)} deletes the map entry only
+     * when it still points to {@code player}, preserving any replacement login
+     * without holding a lock across quit events, mailbox waits, or disk I/O.
      *
      * <p>
-     * The quit event controls the departure message, then message-channel removal
-     * and dimension removal are requested before storage saving and player-list
-     * removal broadcast. Dimension removal may queue entity work, so saving does not
-     * wait for its callback. Earlier exceptions can interrupt this sequence; the
-     * method does not roll back already completed cleanup.
+     * After firing {@link PlayerQuitEvent} and detaching message-channel
+     * membership, runtime off-thread disconnects defer {@code savePlayerData} to
+     * the dimension removal callback so NBT serialization observes a detached
+     * entity. Server shutdown awaits that callback with a bounded timeout before
+     * {@link #shutdown()} closes player storage.
      */
-    public synchronized void removePlayer(Player player) {
+    public void removePlayer(Player player) {
         var server = Server.getInstance();
         server.sendTranslatable(TrKeys.ALLAY_NETWORK_CLIENT_DISCONNECTED, player.getSocketAddress().toString());
 
@@ -494,8 +500,7 @@ public class AllayPlayerManager implements PlayerManager {
         // to clean up here; earlier disconnects skip this player-data save path.
         if (player.getLastClientState().ordinal() >= ClientState.SPAWNED.ordinal()) {
             var uuid = player.getLoginData().getUuid();
-            if (this.players.get(uuid) == player) {
-                this.players.remove(uuid);
+            if (this.players.remove(uuid, player)) {
                 updatePlayerCount();
             }
 
@@ -562,9 +567,13 @@ public class AllayPlayerManager implements PlayerManager {
      * and this updates advertisements rather than enforcing a connection limit.
      */
     protected void updatePlayerCount() {
-        var count = this.players.size();
-        for (var iface : networkManager.getInterfaces()) {
-            ((AllayNetworkInterface) iface).setPlayerCount(count);
+        synchronized (playerCountLock) {
+            // Serialize size inspection with network advertisement updates so concurrent
+            // joins and quits cannot publish a stale count over a newer change.
+            var count = this.players.size();
+            for (var iface : networkManager.getInterfaces()) {
+                ((AllayNetworkInterface) iface).setPlayerCount(count);
+            }
         }
     }
 

@@ -61,8 +61,8 @@ public interface Channel<E> {
      * return {@code false} immediately and {@link #send(Object)} to park the caller
      * until space becomes available or the channel closes.
      *
-     * @param capacity maximum buffered elements; JCTools rounds up to the next
-     *                 power of two when greater than two
+     * @param capacity requested positive capacity; backed by a power-of-two ring
+     *                 buffer of at least two slots
      * @param <E>      element type transferred through the channel
      * @return a new open bounded channel
      * @throws IllegalArgumentException if {@code capacity} is not positive
@@ -80,8 +80,8 @@ public interface Channel<E> {
      * {@code onSignal} at most once per burst until a consumer read rearms
      * notification delivery.
      *
-     * @param capacity maximum buffered elements; JCTools rounds up to the next
-     *                 power of two when greater than two
+     * @param capacity requested positive capacity; backed by a power-of-two ring
+     *                 buffer of at least two slots
      * @param onSignal optional arrival callback invoked on producer threads, or
      *                 {@code null} when no external wake-up is needed
      * @param <E>      element type transferred through the channel

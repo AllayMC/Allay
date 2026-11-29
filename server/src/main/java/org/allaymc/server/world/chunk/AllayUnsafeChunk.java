@@ -841,11 +841,9 @@ public class AllayUnsafeChunk implements UnsafeChunk {
 
     /**
      * Runs queued tasks on the calling thread while loaders remain attached at
-     * the initial check. If no loaders exist, the queue is cleared instead, so
-     * the interface's next-tick execution promise is limited by this
-     * implementation. Tasks are removed before invocation, and a thrown task
-     * stops the current drain without restoring that task. Work added during
-     * draining may also execute in the same pass.
+     * the initial check, isolating per-task exceptions so one failing callback
+     * does not abort subsequent chunk tasks. If no loaders exist, the channel
+     * is cleared instead.
      */
     public void performChunkTasks() {
         if (chunkLoaders.isEmpty()) {
@@ -857,9 +855,17 @@ public class AllayUnsafeChunk implements UnsafeChunk {
         }
 
         if (!chunkTaskQueue.isEmpty()) {
-            // Draining removes each task before invocation, so a thrown task is
-            // consumed while later buffered tasks remain available for another pass.
-            chunkTaskQueue.drainAll(Runnable::run);
+            // Isolate uncaught callback exceptions per task so one faulty chunk task
+            // cannot skip later tasks queued on this chunk or neighboring chunks.
+            chunkTaskQueue.drainAll(task -> {
+                try {
+                    task.run();
+                } catch (VirtualMachineError fatal) {
+                    throw fatal;
+                } catch (Throwable t) {
+                    log.error("Error while performing chunk task in chunk ({}, {})!", this.x, this.z, t);
+                }
+            });
         }
     }
 

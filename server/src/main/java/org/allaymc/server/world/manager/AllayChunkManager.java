@@ -28,6 +28,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.locks.LockSupport;
 import java.util.function.Consumer;
 
@@ -43,8 +44,9 @@ import java.util.function.Consumer;
  * holder transitions, and ticks active {@code FULL} chunks under block and
  * biome write locks. Loader registration marshals off-thread callers onto
  * {@code completionMailbox}, while {@code chunkHolders} and {@code chunkLoaders}
- * use concurrent maps so read views remain safe. Shutdown drives an iterative
- * mailbox-drain and holder-tick loop until all unload futures finish.
+ * use concurrent maps so read views remain safe. Shutdown closes admission to
+ * new external chunk loads and drives an iterative mailbox-drain and
+ * holder-tick loop until all unload futures finish.
  *
  * @author daoge_cmd
  */
@@ -85,6 +87,12 @@ public final class AllayChunkManager implements ChunkManager {
      */
     @Getter
     private final Mailbox completionMailbox;
+    /**
+     * {@code closed} marks shutdown start so {@link #loadChunk(int, int)} and
+     * {@link #getOrLoadChunk(int, int)} reject brand-new chunk holders instead
+     * of starting fresh storage reads after teardown begins.
+     */
+    private final AtomicBoolean closed = new AtomicBoolean(false);
 
     /**
      * Creates a manager retaining the dimension, generator, storage, and the
@@ -99,16 +107,36 @@ public final class AllayChunkManager implements ChunkManager {
         this.chunkLoaders = new ConcurrentHashMap<>();
         this.completionMailbox = dimension instanceof AllayDimension allayDimension
                 ? allayDimension.getMailbox()
-                : new Mailbox("ChunkManager #" + dimension.getDimensionType().getIdentifier());
+                : new Mailbox("ChunkManager #" + formatDimensionName(dimension));
     }
 
     /**
-     * Requests unloading of current holders and iteratively drains completions
-     * and advances holder ticks until all unload futures finish.
+     * Formats a fallback mailbox identifier for standalone or uninitialized dimensions.
+     */
+    private static String formatDimensionName(Dimension dimension) {
+        if (dimension == null) {
+            return "unknown";
+        }
+        var dimensionType = dimension.getDimensionType();
+        if (dimensionType != null && dimensionType.getIdentifier() != null) {
+            return dimensionType.getIdentifier().toString();
+        }
+        return dimension.getClass().getSimpleName() + "@" + Integer.toHexString(System.identityHashCode(dimension));
+    }
+
+    /**
+     * Marks this manager closed to new external load requests, initiates
+     * unloading of current holders, and iteratively drains completions and
+     * advances holder ticks until all unload futures finish.
      */
     public void shutdown() {
         ThreadGuard.ensureDimensionContext(dimension, "AllayChunkManager.shutdown");
-        awaitUnloadCompletion(unloadAllChunks());
+        this.closed.set(true);
+        // Repeat unload passes until chunkHolders empties in case an off-thread
+        // caller inserted a holder concurrently right before observing closed.
+        do {
+            awaitUnloadCompletion(unloadAllChunks());
+        } while (!this.chunkHolders.isEmpty() && !Thread.currentThread().isInterrupted());
     }
 
     /**
@@ -290,14 +318,13 @@ public final class AllayChunkManager implements ChunkManager {
 
     /**
      * Requests {@code FULL} generation on an existing or newly created holder and
-     * returns its shared load future. This does not reverse a pending unload
-     * request or replace a previously completed outcome.
+     * returns its shared load future. Once {@link #shutdown()} begins, requests
+     * for absent chunks fail immediately with {@link IllegalStateException}
+     * instead of starting fresh storage reads.
      */
     @Override
     public CompletableFuture<Chunk> loadChunk(int x, int z) {
-        var chunkHolder = getOrCreateChunkHolder(x, z);
-        chunkHolder.setTargetState(ChunkState.FULL);
-        return chunkHolder.getLoadFuture();
+        return requestFullChunk(x, z);
     }
 
     /**
@@ -349,12 +376,29 @@ public final class AllayChunkManager implements ChunkManager {
 
     /**
      * Raises the selected holder's target to {@code FULL} and returns its existing load
-     * future. The holder is created when absent, but pending unload state and
-     * completed future outcomes are retained.
+     * future. Absent holders are created while open and fail immediately with
+     * {@link IllegalStateException} once {@link #shutdown()} begins; pending
+     * unload state and completed future outcomes on existing holders are retained.
      */
     @Override
     public CompletableFuture<Chunk> getOrLoadChunk(int x, int z) {
-        var chunkHolder = getOrCreateChunkHolder(x, z);
+        return requestFullChunk(x, z);
+    }
+
+    /**
+     * Admits or reuses the holder at {@code (x, z)} and raises its generation
+     * target to {@code FULL}. Absent coordinates fail immediately with
+     * {@link IllegalStateException} once {@code closed} is set so teardown
+     * cannot start new storage reads.
+     */
+    private CompletableFuture<Chunk> requestFullChunk(int x, int z) {
+        var existing = getChunkHolder(x, z);
+        if (existing == null && this.closed.get()) {
+            // Reject brand-new holder creation after shutdown starts so late callers
+            // cannot start fresh storage reads while worldStorage is closing.
+            return CompletableFuture.failedFuture(new IllegalStateException("Chunk manager is closed"));
+        }
+        var chunkHolder = existing != null ? existing : getOrCreateChunkHolder(x, z);
         chunkHolder.setTargetState(ChunkState.FULL);
         return chunkHolder.getLoadFuture();
     }
@@ -401,9 +445,9 @@ public final class AllayChunkManager implements ChunkManager {
     }
 
     /**
-     * Returns an unmodifiable live view of the loader registration keys. The
-     * backing map is not concurrent, so callers must coordinate traversal with
-     * registration and removal operations.
+     * Returns an unmodifiable live view of the loader registration keys.
+     * Concurrent traversal is safe, while registration and removal updates take
+     * effect asynchronously on the dimension context.
      */
     @Override
     @UnmodifiableView

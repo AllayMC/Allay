@@ -100,10 +100,17 @@ final class MpscChannel<E> implements Channel<E> {
     }
 
     /**
-     * Reserves an active producer slot when open, offers {@code element} to the
-     * backing queue, and notifies a parked consumer or external signal listener on
-     * success. Returns {@code false} without modifying the queue when closed,
-     * cancelled, or full.
+     * Reserves an active producer slot in {@code state} when open, offers
+     * {@code element} to {@code queue}, and notifies a parked consumer or
+     * coalesced arrival listener on success. Returns {@code false} immediately
+     * without modifying {@code queue} when closed, cancelled, or at bounded
+     * capacity.
+     *
+     * <p>
+     * Decrementing the in-flight offer counter in {@code finally} precedes
+     * arrival signaling so a consumer awakened after {@link #close()} can rely
+     * on zero in-flight offers proving that every accepted element is already
+     * visible in {@code queue}.
      */
     @Override
     public boolean trySend(E element) {
@@ -126,9 +133,18 @@ final class MpscChannel<E> implements Channel<E> {
     }
 
     /**
-     * Enqueues {@code element}, parking on full bounded queues until consumer reads
-     * free space or the channel closes. Unbounded instances complete immediately
-     * through {@link #trySend(Object)} without allocating waiter nodes.
+     * Enqueues {@code element}, parking the calling thread on full bounded
+     * queues until consumer reads free capacity or the channel closes.
+     * Unbounded channels succeed immediately through {@link #trySend(Object)}
+     * while open without allocating entries in {@code waitingSenders}.
+     *
+     * <p>
+     * Each blocked producer registers in {@code waitingSenders} before retrying
+     * {@link #trySend(Object)} and checking {@link #isClosed()}, preventing lost
+     * wakeups when a consumer poll or close races with parking. If an awakened
+     * waiter aborts via {@link InterruptedException} or another failure without
+     * publishing {@code element}, it relays {@code wakeOneSender()} so another
+     * parked producer can claim the freed slot instead of stalling indefinitely.
      */
     @Override
     public boolean send(E element) throws InterruptedException {
@@ -143,33 +159,57 @@ final class MpscChannel<E> implements Channel<E> {
         Thread current = Thread.currentThread();
         while (true) {
             if (Thread.interrupted()) {
+                if (!isClosed()) {
+                    // Relay any unpark permit transferred from pollInternal so another
+                    // waiting producer can claim the freed bounded capacity slot.
+                    wakeOneSender();
+                }
                 throw new InterruptedException();
             }
             // Register before re-attempting trySend so a concurrent consumer poll or
             // close either frees space for the retry or unparks this thread afterward.
             waitingSenders.offer(current);
+            boolean published = false;
+            boolean relayOnAbort = false;
             try {
                 if (trySend(element)) {
-                    wakeOneSender();
+                    published = true;
                     return true;
                 }
                 if (isClosed()) {
                     return false;
                 }
                 if (Thread.interrupted()) {
+                    relayOnAbort = true;
                     throw new InterruptedException();
                 }
                 LockSupport.park(this);
+            } catch (Throwable t) {
+                relayOnAbort = !published;
+                throw t;
             } finally {
                 waitingSenders.remove(current);
+                if (published || (relayOnAbort && !isClosed())) {
+                    // Relay the wakeup baton after removing current so the next parked
+                    // producer claims any capacity freed while current was registered.
+                    wakeOneSender();
+                }
             }
         }
     }
 
     /**
-     * Polls an available element or parks the single consumer until an arrival,
-     * cancellation, or closed drain completion occurs. Cancelled channels clear
-     * buffered entries on this consumer thread and return {@code null} immediately.
+     * Polls an available element or parks the single consumer thread until an
+     * offer arrives, cancellation discards pending entries, or a closed channel
+     * finishes draining. Only one consumer thread may invoke receive or drain
+     * operations concurrently on the same instance.
+     *
+     * <p>
+     * Before parking, the consumer publishes itself in {@code parkedConsumer},
+     * rearms {@code signalPending}, re-polls {@code queue}, and checks
+     * {@code isClosedAndSettled()}. That store-load ordering ensures neither a
+     * concurrent producer offer nor {@link #close()} can complete without either
+     * becoming visible to the re-poll or unparking {@code parkedConsumer}.
      */
     @Override
     public E receive() throws InterruptedException {
@@ -214,9 +254,16 @@ final class MpscChannel<E> implements Channel<E> {
     }
 
     /**
-     * Polls an available element or parks up to {@code timeout} in {@code unit}
-     * while the channel remains open and empty. Returns {@code null} immediately
-     * on cancellation, closed completion, or a nonpositive timeout with no item.
+     * Polls an available element or parks the single consumer up to
+     * {@code timeout} in {@code unit} while the channel remains open and empty.
+     * Nonpositive timeouts perform one non-blocking poll and return {@code null}
+     * immediately when empty.
+     *
+     * <p>
+     * Each wait iteration publishes {@code parkedConsumer} before rechecking
+     * cancellation, polling {@code queue}, and testing {@code isClosedAndSettled()}.
+     * Closing or cancelling wakes the consumer early so it returns {@code null}
+     * once drained without waiting for the remaining timeout budget.
      */
     @Override
     public E receive(long timeout, TimeUnit unit) throws InterruptedException {
@@ -343,9 +390,15 @@ final class MpscChannel<E> implements Channel<E> {
     }
 
     /**
-     * Sets {@code CLOSED_BIT} atomically, waits for concurrent offers already
-     * admitted to finish publishing, and wakes any parked consumer and blocked
-     * producers. Subsequent calls return {@code false}.
+     * Transitions the channel from open to closed by setting {@code CLOSED_BIT}
+     * in {@code state}, returning {@code false} if already closed or cancelled.
+     * Buffered elements remain readable until the consumer drains {@code queue}.
+     *
+     * <p>
+     * Before waking the consumer and blocked producers, this method waits for
+     * {@code IN_FLIGHT_MASK} in {@code state} to reach zero so every producer
+     * admitted prior to {@code CLOSED_BIT} has finished publishing into
+     * {@code queue}.
      */
     @Override
     public boolean close() {
@@ -364,9 +417,15 @@ final class MpscChannel<E> implements Channel<E> {
     }
 
     /**
-     * Sets both {@code CANCELLED_BIT} and {@code CLOSED_BIT}, waits for admitted
-     * offers to finish, and wakes any parked consumer and blocked producers so
-     * buffered entries are discarded on the consumer thread.
+     * Transitions the channel to cancelled by setting both {@code CANCELLED_BIT}
+     * and {@code CLOSED_BIT} in {@code state}, sealing new offers even if
+     * {@link #close()} was called earlier. Repeated calls return immediately.
+     *
+     * <p>
+     * After waiting out any admitted in-flight offers, this method wakes the
+     * single consumer and all blocked bounded producers without calling
+     * {@code queue.clear()} directly from the caller thread, preserving JCTools
+     * single-consumer queue ownership until the consumer side clears entries.
      */
     @Override
     public void cancel() {
@@ -402,7 +461,10 @@ final class MpscChannel<E> implements Channel<E> {
     }
 
     /**
-     * Returns {@code 0} when cancelled or the backing queue's current entry count.
+     * Returns {@code 0} once cancelled, or the approximate buffered entry count
+     * currently reported by {@code queue}. Concurrent producer offers and
+     * consumer polls can change the queue while indices are read, so callers
+     * must treat the count as a diagnostic snapshot only.
      */
     @Override
     public int size() {
@@ -413,7 +475,9 @@ final class MpscChannel<E> implements Channel<E> {
     }
 
     /**
-     * Returns whether cancelled or the backing queue currently holds no entries.
+     * Returns {@code true} when cancelled or when {@code queue} currently holds
+     * no published elements. Concurrent offers can arrive immediately after an
+     * open channel reports empty.
      */
     @Override
     public boolean isEmpty() {
