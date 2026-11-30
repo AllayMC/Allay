@@ -48,10 +48,9 @@ public interface NetworkManager {
     Collection<NetworkInterface> getInterfaces();
 
     /**
-     * Returns the built-in RakNet interface supplied when networking was
-     * created. This identifies the default transport independently of current
-     * membership, so removing it does not select another interface as the
-     * default.
+     * Returns the default built-in transport selected when networking was
+     * created. RakNet is preferred when enabled; otherwise NetherNet is selected.
+     * The reference remains fixed if the interface is later unregistered.
      */
     NetworkInterface getDefaultInterface();
 }

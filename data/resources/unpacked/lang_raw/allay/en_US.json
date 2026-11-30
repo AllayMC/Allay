@@ -72,6 +72,7 @@
   "gui.plugin.website": "Website",
   "gui.ram.label": "Used: %1mb (%2% free)",
   "lang.set": "Server language was set to %1",
+  "nethernet.started": "NetherNet listening on TCP %1 (HTTP signaling) and UDP %2 (ICE media)",
   "network.client.connected": "Client connected, IP: %1",
   "network.client.disconnected": "Client disconnected, IP: %1",
   "network.interface.started": "Network interface started at %1:%2 and [%3]:%4 (%5 ms)",

@@ -10,6 +10,7 @@ import org.jetbrains.annotations.UnmodifiableView;
 
 import java.util.Collection;
 import java.util.Collections;
+import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 
@@ -53,13 +54,18 @@ public class AllayNetworkManager implements NetworkManager {
     protected volatile boolean started;
 
     /**
-     * Creates a manager containing the supplied default interface without starting it.
-     * The default reference remains fixed for this manager's lifetime, while
-     * later registration and unregistration can change its collection membership.
+     * Creates a manager containing the supplied default and additional built-in
+     * interfaces without starting them. The default reference remains fixed for
+     * this manager's lifetime, while later registration and unregistration can
+     * change collection membership.
      */
-    public AllayNetworkManager(AllayNetworkInterface defaultInterface) {
-        this.defaultInterface = defaultInterface;
-        this.interfaces.add(defaultInterface);
+    public AllayNetworkManager(AllayNetworkInterface defaultInterface, AllayNetworkInterface... additionalInterfaces) {
+        this.defaultInterface = Objects.requireNonNull(defaultInterface, "defaultInterface");
+        this.interfaces.add(this.defaultInterface);
+        Objects.requireNonNull(additionalInterfaces, "additionalInterfaces");
+        for (var additionalInterface : additionalInterfaces) {
+            this.interfaces.add(Objects.requireNonNull(additionalInterface, "additionalInterface"));
+        }
     }
 
     /**

@@ -4,8 +4,12 @@ commons-rng = "1.7"
 fastutil = "8.5.15"
 leveldb = "1.1.0"
 netty = "4.2.20.Final"
+libdatachannel = "0.24.6.0-20261127.134949-15"
 
 [libraries]
+libdatachannel-java = { group = "dev.opencollab", name = "libdatachannel-java", version.ref = "libdatachannel" }
+libdatachannel-java-arch-detect = { group = "dev.opencollab", name = "libdatachannel-java-arch-detect", version.ref = "libdatachannel" }
+nethernet = { module = "org.cloudburstmc.netty:netty-transport-nethernet", version = "2.0.0.CR6-20261127.150356-27" }
 # NBT
 nbt = { group = "org.allaymc", name = "nbt", version = "3.0.12" }
 # Protocol
@@ -66,6 +70,7 @@ fastreflect = { group = "me.sunlan", name = "fast-reflection", version = "1.0.3"
 joml = { group = "org.joml", name = "joml", version = "1.10.9" }
 joml-primitives = { group = "org.allaymc", name = "joml-primitives", version = "1.11.1" }
 # Netty
+netty-bom = { group = "io.netty", name = "netty-bom", version.ref = "netty" }
 netty-epoll = { group = "io.netty", name = "netty-transport-classes-epoll", version.ref = "netty" }
 netty-kqueue = { group = "io.netty", name = "netty-transport-classes-kqueue", version.ref = "netty" }
 # Configulation lib

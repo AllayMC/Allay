@@ -83,6 +83,10 @@ public class AllayLoginData implements LoginData {
      */
     private String serverAddress;
     /**
+     * Optional client-reported status nonce from login client data.
+     */
+    private String nonce;
+    /**
      * Optional input category at login.
      */
     private InputMode currentInputMode;
@@ -280,6 +284,10 @@ public class AllayLoginData implements LoginData {
 
         if (skinMap.has("ServerAddress")) {
             this.serverAddress = skinMap.get("ServerAddress").getAsString();
+        }
+
+        if (skinMap.has("Nonce") && !skinMap.get("Nonce").isJsonNull()) {
+            this.nonce = skinMap.get("Nonce").getAsString();
         }
 
         if (skinMap.has("CurrentInputMode")) {

@@ -56,9 +56,8 @@ class ProtocolRegistryTest {
         assertInstanceOf(Protocol_v2168.class, registry.resolve(ClientVariant.INTERNATIONAL, 2168));
         assertInstanceOf(Protocol_v2169.class, registry.resolve(ClientVariant.INTERNATIONAL, 2169));
         assertInstanceOf(Protocol_v2193.class, registry.resolve(ClientVariant.INTERNATIONAL, 2193));
-        assertEquals(2193, registry.getLatest(ClientVariant.INTERNATIONAL).getProtocolVersion());
+        assertEquals(2225, registry.getLatest(ClientVariant.INTERNATIONAL).getProtocolVersion());
         assertNull(registry.resolve(ClientVariant.INTERNATIONAL, 2194));
-        assertNull(registry.resolve(ClientVariant.INTERNATIONAL, 2225));
         assertNull(registry.resolve(ClientVariant.NETEASE, 2193));
         assertEquals(766, registry.getLowest(ClientVariant.NETEASE).getProtocolVersion());
         assertEquals(860, registry.getLatest(ClientVariant.NETEASE).getProtocolVersion());

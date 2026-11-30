@@ -24,6 +24,7 @@ import org.allaymc.api.server.ServerState;
 import org.allaymc.api.utils.TextFormat;
 import org.allaymc.server.concurrent.ThreadGuard;
 import org.allaymc.server.eventbus.AllayEventBus;
+import org.allaymc.server.network.AllayNetherNetInterface;
 import org.allaymc.server.network.AllayNetworkManager;
 import org.allaymc.server.network.AllayRakNetInterface;
 import org.allaymc.server.network.protocol.ProtocolRegistry;
@@ -152,14 +153,27 @@ public final class AllayServer implements Server {
 
     /**
      * Creates shared services from the already loaded configuration in {@code STARTING}.
-     * Service constructors may open storage or create directories; networking
-     * and the main tick loop begin only in {@code start}. The initial broadcast channel
-     * includes the server console, whose default permission policy allows everything.
+     * Enables configured RakNet and NetherNet transports, preferring RakNet as
+     * the default interface when both are enabled and throwing
+     * {@code IllegalStateException} when neither is enabled. Service
+     * constructors may open storage or create directories; networking and the
+     * main tick loop begin only in {@code start}. The initial broadcast channel
+     * includes the server console, whose default permission policy allows
+     * everything.
      */
     private AllayServer() {
         this.state = new AtomicReference<>(ServerState.STARTING);
-        var rakNetInterface = new AllayRakNetInterface(this);
-        var networkManager = new AllayNetworkManager(rakNetInterface);
+        var networkSettings = SETTINGS.networkSettings();
+        var rakNetInterface = networkSettings.transport().raknet().enable() ? new AllayRakNetInterface(this) : null;
+        var netherNetInterface = networkSettings.transport().nethernet().enable() ? new AllayNetherNetInterface(this) : null;
+        if (rakNetInterface == null && netherNetInterface == null) {
+            throw new IllegalStateException("At least one network transport must be enabled");
+        }
+
+        var defaultInterface = rakNetInterface != null ? rakNetInterface : netherNetInterface;
+        var networkManager = netherNetInterface != null && netherNetInterface != defaultInterface
+                ? new AllayNetworkManager(defaultInterface, netherNetInterface)
+                : new AllayNetworkManager(defaultInterface);
         this.playerManager = new AllayPlayerManager(SETTINGS.storageSettings().savePlayerData() ? new AllayNBTFilePlayerStorage(Path.of("players")) : AllayEmptyPlayerStorage.INSTANCE, networkManager);
         this.worldPool = new AllayWorldPool();
         this.computeThreadPool = createComputeThreadPool();
@@ -323,22 +337,24 @@ public final class AllayServer implements Server {
         this.playerManager.startNetworkInterfaces();
 
         this.startTime = System.currentTimeMillis();
-        if (SETTINGS.networkSettings().enablev6()) {
-            sendTranslatable(
-                    TrKeys.ALLAY_NETWORK_INTERFACE_STARTED,
-                    SETTINGS.networkSettings().ip(),
-                    String.valueOf(SETTINGS.networkSettings().port()),
-                    SETTINGS.networkSettings().ipv6(),
-                    String.valueOf(SETTINGS.networkSettings().portv6()),
-                    String.valueOf(startTime - initialTime)
-            );
-        } else {
-            sendTranslatable(
-                    TrKeys.ALLAY_NETWORK_INTERFACE_STARTED_V4ONLY,
-                    SETTINGS.networkSettings().ip(),
-                    String.valueOf(SETTINGS.networkSettings().port()),
-                    String.valueOf(startTime - initialTime)
-            );
+        if (SETTINGS.networkSettings().transport().raknet().enable()) {
+            if (SETTINGS.networkSettings().enablev6()) {
+                sendTranslatable(
+                        TrKeys.ALLAY_NETWORK_INTERFACE_STARTED,
+                        SETTINGS.networkSettings().ip(),
+                        String.valueOf(SETTINGS.networkSettings().port()),
+                        SETTINGS.networkSettings().ipv6(),
+                        String.valueOf(SETTINGS.networkSettings().portv6()),
+                        String.valueOf(startTime - initialTime)
+                );
+            } else {
+                sendTranslatable(
+                        TrKeys.ALLAY_NETWORK_INTERFACE_STARTED_V4ONLY,
+                        SETTINGS.networkSettings().ip(),
+                        String.valueOf(SETTINGS.networkSettings().port()),
+                        String.valueOf(startTime - initialTime)
+                );
+            }
         }
 
         AllayMetrics.start();

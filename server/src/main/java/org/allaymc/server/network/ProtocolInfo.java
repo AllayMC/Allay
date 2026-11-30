@@ -9,6 +9,7 @@ import org.allaymc.updater.block.BlockStateUpdater_1_26_50;
 import org.allaymc.updater.item.ItemStateUpdater;
 import org.allaymc.updater.item.ItemStateUpdater_1_26_50;
 import org.cloudburstmc.protocol.bedrock.codec.BedrockCodec;
+import org.cloudburstmc.protocol.bedrock.codec.v2225.Bedrock_v2225;
 import org.cloudburstmc.protocol.bedrock.codec.v818.Bedrock_v818;
 import org.cloudburstmc.protocol.bedrock.codec.v2193.Bedrock_v2193;
 
@@ -72,7 +73,7 @@ public final class ProtocolInfo {
         }
         // Advertisements can request a version before registry installation;
         // retain a bootstrap codec until registered international bounds are available.
-        return Bedrock_v2193.CODEC;
+        return Bedrock_v2225.CODEC;
     }
 
     /**

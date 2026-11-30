@@ -8,6 +8,8 @@ import org.allaymc.server.network.protocol.v2169.PacketEncoder_v2169;
 import org.allaymc.server.network.protocol.v2169.Protocol_v2169;
 import org.allaymc.server.network.protocol.v2193.PacketEncoder_v2193;
 import org.allaymc.server.network.protocol.v2193.Protocol_v2193;
+import org.allaymc.server.network.protocol.v2225.PacketEncoder_v2225;
+import org.allaymc.server.network.protocol.v2225.Protocol_v2225;
 import org.allaymc.server.network.protocol.v766.PacketEncoder_v766;
 import org.allaymc.server.network.protocol.v766.PacketEncoder_v766_NetEase;
 import org.allaymc.server.network.protocol.v766.Protocol_v766;
@@ -83,7 +85,8 @@ class ProtocolInheritanceTest {
                 Protocol_v1001.class,
                 Protocol_v2168.class,
                 Protocol_v2169.class,
-                Protocol_v2193.class
+                Protocol_v2193.class,
+                Protocol_v2225.class
         ));
     }
 
@@ -109,7 +112,8 @@ class ProtocolInheritanceTest {
                 PacketEncoder_v1001.class,
                 PacketEncoder_v2168.class,
                 PacketEncoder_v2169.class,
-                PacketEncoder_v2193.class
+                PacketEncoder_v2193.class,
+                PacketEncoder_v2225.class
         ));
     }
 
@@ -150,9 +154,10 @@ class ProtocolInheritanceTest {
                 new Protocol_v1001(),
                 new Protocol_v2168(),
                 new Protocol_v2169(),
-                new Protocol_v2193()
+                new Protocol_v2193(),
+                new Protocol_v2225()
         );
-        var expectedVersions = List.of(818, 819, 827, 844, 859, 860, 898, 924, 944, 975, 1001, 2168, 2169, 2193);
+        var expectedVersions = List.of(818, 819, 827, 844, 859, 860, 898, 924, 944, 975, 1001, 2168, 2169, 2193, 2225);
 
         for (int index = 0; index < international.size(); index++) {
             var protocol = international.get(index);

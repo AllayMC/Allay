@@ -3,8 +3,12 @@ package org.allaymc.server.network;
 import org.cloudburstmc.protocol.bedrock.BedrockServerSession;
 import org.junit.jupiter.api.Test;
 
+import java.net.InetAddress;
+import java.net.InetSocketAddress;
+import java.net.SocketAddress;
 import java.util.OptionalInt;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
@@ -39,6 +43,33 @@ class AllayNetworkInterfaceTest {
         var networkInterface = new TestNetworkInterface(OptionalInt.of(8));
 
         assertTrue(networkInterface.isNetEaseClient(session));
+    }
+
+    /**
+     * Supplies IPv4, IPv6, unresolved, and custom socket addresses to the
+     * shared IP extractor. Each address form must normalize to its host string
+     * without brackets, ports, or leading slashes.
+     */
+    @Test
+    void shouldExtractIpFromInetAndCustomSocketAddresses() throws Exception {
+        assertEquals("192.0.2.10", AllayNetworkInterface.extractIp(new InetSocketAddress(InetAddress.getByName("192.0.2.10"), 19132)));
+        assertEquals("2001:db8:0:0:0:0:0:1", AllayNetworkInterface.extractIp(new InetSocketAddress(InetAddress.getByName("2001:db8::1"), 19133)));
+        assertEquals("example.com", AllayNetworkInterface.extractIp(InetSocketAddress.createUnresolved("example.com", 19132)));
+
+        SocketAddress customWithSlash = new SocketAddress() {
+            @Override
+            public String toString() {
+                return "/10.0.0.5:19132";
+            }
+        };
+        SocketAddress customWithoutSlash = new SocketAddress() {
+            @Override
+            public String toString() {
+                return "peer-id:19132";
+            }
+        };
+        assertEquals("10.0.0.5", AllayNetworkInterface.extractIp(customWithSlash));
+        assertEquals("peer-id", AllayNetworkInterface.extractIp(customWithoutSlash));
     }
 
     /**
