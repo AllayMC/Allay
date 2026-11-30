@@ -16,7 +16,6 @@ import org.cloudburstmc.protocol.bedrock.netty.codec.compression.NetEaseCompress
 import org.cloudburstmc.protocol.bedrock.packet.NetworkSettingsPacket;
 import org.cloudburstmc.protocol.bedrock.packet.PlayStatusPacket;
 import org.cloudburstmc.protocol.bedrock.packet.RequestNetworkSettingsPacket;
-import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.ArgumentCaptor;
@@ -360,6 +359,29 @@ class RequestNetworkSettingsNegotiationTest {
         verify(target, never()).installProtocol(any());
     }
 
+    /**
+     * Rejects a client whose requested protocol version is disallowed by its
+     * source transport. The processor must disconnect immediately without
+     * installing a protocol or sending network settings.
+     */
+    @Test
+    void rejectsProtocolVersionUnsupportedBySourceTransport() {
+        var request = new RequestNetworkSettingsPacket();
+        request.setProtocolVersion(2193);
+        when(player.getSourceInterface()).thenReturn(sourceInterface);
+        when(sourceInterface.supportsProtocolVersion(2193)).thenReturn(false);
+
+        new InternationalProcessor().handle(player, request);
+
+        verify(player).disconnect(anyString());
+        verify(player, never()).installProtocol(any());
+        verify(player, never()).sendPacketImmediately(any());
+    }
+
+    /**
+     * Configures a mocked transport on {@code target} that accepts every
+     * protocol version so version-range tests isolate registry lookup behavior.
+     */
     private static void allowAllProtocols(AllayPlayer target) {
         var sourceInterface = mock(AllayNetworkInterface.class);
         when(sourceInterface.supportsProtocolVersion(anyInt())).thenReturn(true);

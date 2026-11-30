@@ -64,9 +64,8 @@ public class EntityContainerHolderComponentImpl extends BaseContainerHolder impl
     }
 
     /**
-     * Returns the entity-drop game rule from the world reached through
-     * {@code thisEntity}. Because that injected reference is static, it may
-     * belong to a different holder instance after later entity construction.
+     * Returns the entity-drop game rule from the world reached through the
+     * injected {@code thisEntity} owner reference.
      */
     protected boolean canDropItemInContainers() {
         return thisEntity.getWorld().getWorldData().getGameRuleValue(GameRule.DO_ENTITY_DROPS);

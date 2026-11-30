@@ -10,10 +10,12 @@ import org.allaymc.api.server.Server;
 import org.allaymc.api.utils.AllayStringUtils;
 import org.allaymc.server.AllayServer;
 import org.allaymc.server.eventbus.event.network.NettyPipelineInitEvent;
+import org.allaymc.server.player.AllayLoginData;
 import org.allaymc.server.player.AllayPlayer;
 import org.cloudburstmc.protocol.bedrock.BedrockServerSession;
 
 import java.net.InetSocketAddress;
+import java.net.SocketAddress;
 import java.util.OptionalInt;
 
 /**
@@ -97,10 +99,40 @@ public abstract class AllayNetworkInterface implements NetworkInterface {
 
     /**
      * Returns whether clients using the specified Bedrock protocol version can
-     * connect through this transport. Custom transports accept all versions by default.
+     * connect through this transport. Custom transports accept all versions by
+     * default, while transports with minimum wire requirements override this
+     * check to reject older clients during network-settings negotiation.
      */
     public boolean supportsProtocolVersion(int protocolVersion) {
         return true;
+    }
+
+    /**
+     * Verifies transport-level login identity binding for the supplied player
+     * and decoded login payload. Transports without separate signaling identity
+     * assertions accept all logins by default; transports such as NetherNet
+     * override this method to verify that the login chain key matches the
+     * identity that established the transport channel.
+     */
+    public boolean verifyLoginIdentity(AllayPlayer player, AllayLoginData loginData) {
+        return true;
+    }
+
+    /**
+     * Extracts the host address string from a transport socket address for IP
+     * ban matching. {@code InetSocketAddress} instances yield their numeric host
+     * address when resolved or their host string when unresolved; other address
+     * types strip any leading slash and port suffix before comparison.
+     */
+    public static String extractIp(SocketAddress socketAddress) {
+        if (socketAddress instanceof InetSocketAddress inetAddress) {
+            return inetAddress.getAddress() == null ? inetAddress.getHostString() : inetAddress.getAddress().getHostAddress();
+        }
+        var raw = socketAddress.toString();
+        if (raw.startsWith("/")) {
+            raw = raw.substring(1);
+        }
+        return AllayStringUtils.fastTwoPartSplit(raw, ":", "")[0];
     }
 
     /**
@@ -119,13 +151,7 @@ public abstract class AllayNetworkInterface implements NetworkInterface {
      */
     protected void initPlayerSession(BedrockServerSession session) {
         var server = Server.getInstance();
-        var socketAddress = session.getSocketAddress();
-        String ip;
-        if (socketAddress instanceof InetSocketAddress inetAddress) {
-            ip = inetAddress.getAddress() == null ? inetAddress.getHostString() : inetAddress.getAddress().getHostAddress();
-        } else {
-            ip = AllayStringUtils.fastTwoPartSplit(socketAddress.toString().substring(1), ":", "")[0];
-        }
+        var ip = extractIp(session.getSocketAddress());
         if (server.getPlayerManager().isIPBanned(ip)) {
             session.disconnect(I18n.get().tr(TrKeys.ALLAY_DISCONNECT_BANIP));
             return;

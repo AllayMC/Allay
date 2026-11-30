@@ -14,7 +14,6 @@ import org.allaymc.api.player.Player;
 import org.allaymc.api.player.PlayerManager;
 import org.allaymc.api.server.Server;
 import org.allaymc.api.server.ServerState;
-import org.allaymc.api.utils.AllayStringUtils;
 import org.allaymc.api.utils.TextFormat;
 import org.allaymc.api.world.WorldState;
 import org.allaymc.server.AllayServer;
@@ -279,7 +278,7 @@ public class AllayPlayerManager implements PlayerManager {
 
         banInfo.bannedIps().add(ip);
         players.values().stream()
-                .filter(player -> AllayStringUtils.fastTwoPartSplit(player.getSocketAddress().toString().substring(1), ":", "")[0].equals(ip))
+                .filter(player -> AllayNetworkInterface.extractIp(player.getSocketAddress()).equals(ip))
                 .forEach(player -> player.disconnect(TrKeys.ALLAY_DISCONNECT_BANIP));
 
         return true;
