@@ -8,9 +8,13 @@ Each release is associated with a specific API version, and any changes to API w
 
 Unless otherwise specified, any version comparison below is the comparison of the server version, not the API version.
 
-# 0.15.0 (API 0.30.0) - Unreleased
+# 0.16.0 (API 0.31.0) - Unreleased
 
-<small>[Compare with 0.14.0](https://github.com/AllayMC/Allay/compare/0.14.0...HEAD)</small>
+<small>[Compare with 0.15.0](https://github.com/AllayMC/Allay/compare/0.15.0...HEAD)</small>
+
+# 0.15.0 (API 0.30.0) - 2026/12/1
+
+<small>[Compare with 0.14.0](https://github.com/AllayMC/Allay/compare/0.14.0...0.15.0)</small>
 
 ### Added
 
