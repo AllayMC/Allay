@@ -2,6 +2,7 @@ package org.allaymc.server.network.processor.login;
 
 import org.allaymc.server.AllayServer;
 import org.allaymc.server.ServerSettings;
+import org.allaymc.server.network.AllayNetworkInterface;
 import org.allaymc.server.network.protocol.ClientVariant;
 import org.allaymc.server.network.protocol.ProtocolRegistry;
 import org.allaymc.server.network.protocol.ProtocolSession;
@@ -15,6 +16,7 @@ import org.cloudburstmc.protocol.bedrock.netty.codec.compression.NetEaseCompress
 import org.cloudburstmc.protocol.bedrock.packet.NetworkSettingsPacket;
 import org.cloudburstmc.protocol.bedrock.packet.PlayStatusPacket;
 import org.cloudburstmc.protocol.bedrock.packet.RequestNetworkSettingsPacket;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.ArgumentCaptor;
@@ -37,6 +39,10 @@ class RequestNetworkSettingsNegotiationTest {
     /** Mock connection negotiating its protocol variant. */
     @Mock
     private AllayPlayer player;
+    /** Mock source transport used by the protocol compatibility check. */
+    @Mock
+    private AllayNetworkInterface sourceInterface;
+
     /** Mock transport receiving the compression strategy. */
     @Mock
     private BedrockServerSession bedrockSession;
@@ -53,6 +59,8 @@ class RequestNetworkSettingsNegotiationTest {
     void netEaseAlwaysAdvertisesZlibAndInstallsRawDeflateAfterReplacementIsSent() {
         var protocol = ProtocolRegistry.getDefault().getLowest(ClientVariant.NETEASE);
         var request = new RequestNetworkSettingsPacket();
+        when(player.getSourceInterface()).thenReturn(sourceInterface);
+        when(sourceInterface.supportsProtocolVersion(anyInt())).thenReturn(true);
         request.setProtocolVersion(protocol.getProtocolVersion());
         var replacement = new NetworkSettingsPacket();
         replacement.setCompressionAlgorithm(PacketCompressionAlgorithm.ZLIB);
@@ -89,6 +97,8 @@ class RequestNetworkSettingsNegotiationTest {
     void cancelledNetEaseSettingsPacketDoesNotEnableCompression() {
         var protocol = ProtocolRegistry.getDefault().getLowest(ClientVariant.NETEASE);
         var request = new RequestNetworkSettingsPacket();
+        when(player.getSourceInterface()).thenReturn(sourceInterface);
+        when(sourceInterface.supportsProtocolVersion(anyInt())).thenReturn(true);
         request.setProtocolVersion(protocol.getProtocolVersion());
         var settings = netEaseNetworkSettings();
 
@@ -116,6 +126,8 @@ class RequestNetworkSettingsNegotiationTest {
     void nonZlibNetEaseReplacementIsRejectedWithoutEnablingCompression() {
         var protocol = ProtocolRegistry.getDefault().getLowest(ClientVariant.NETEASE);
         var request = new RequestNetworkSettingsPacket();
+        when(player.getSourceInterface()).thenReturn(sourceInterface);
+        when(sourceInterface.supportsProtocolVersion(anyInt())).thenReturn(true);
         request.setProtocolVersion(protocol.getProtocolVersion());
         var replacement = new NetworkSettingsPacket();
         replacement.setCompressionAlgorithm(PacketCompressionAlgorithm.SNAPPY);
@@ -145,6 +157,8 @@ class RequestNetworkSettingsNegotiationTest {
     void enablesCompressionOnlyAfterSettingsPacketHasBeenSent() {
         var protocol = ProtocolRegistry.getDefault().getLowest(ClientVariant.INTERNATIONAL);
         var request = new RequestNetworkSettingsPacket();
+        when(player.getSourceInterface()).thenReturn(sourceInterface);
+        when(sourceInterface.supportsProtocolVersion(anyInt())).thenReturn(true);
         request.setProtocolVersion(protocol.getProtocolVersion());
         var replacement = new NetworkSettingsPacket();
         replacement.setCompressionAlgorithm(PacketCompressionAlgorithm.SNAPPY);
@@ -177,6 +191,8 @@ class RequestNetworkSettingsNegotiationTest {
     void cancelledSettingsPacketDoesNotEnableCompression() {
         var protocol = ProtocolRegistry.getDefault().getLowest(ClientVariant.INTERNATIONAL);
         var request = new RequestNetworkSettingsPacket();
+        when(player.getSourceInterface()).thenReturn(sourceInterface);
+        when(sourceInterface.supportsProtocolVersion(anyInt())).thenReturn(true);
         request.setProtocolVersion(protocol.getProtocolVersion());
         var settings = internationalNetworkSettings();
 
@@ -304,6 +320,7 @@ class RequestNetworkSettingsNegotiationTest {
             boolean netEase
     ) {
         var target = mock(AllayPlayer.class);
+        allowAllProtocols(target);
         var request = new RequestNetworkSettingsPacket();
         request.setProtocolVersion(protocolVersion);
         var settings = minimalNetworkSettings(netEase);
@@ -329,6 +346,7 @@ class RequestNetworkSettingsNegotiationTest {
             boolean netEase
     ) {
         var target = mock(AllayPlayer.class);
+        allowAllProtocols(target);
         var request = new RequestNetworkSettingsPacket();
         request.setProtocolVersion(protocolVersion);
         var settings = minimalNetworkSettings(netEase);
@@ -340,6 +358,12 @@ class RequestNetworkSettingsNegotiationTest {
         verify(target).disconnect(anyString());
         verify(target, never()).sendPacketImmediately(any());
         verify(target, never()).installProtocol(any());
+    }
+
+    private static void allowAllProtocols(AllayPlayer target) {
+        var sourceInterface = mock(AllayNetworkInterface.class);
+        when(sourceInterface.supportsProtocolVersion(anyInt())).thenReturn(true);
+        when(target.getSourceInterface()).thenReturn(sourceInterface);
     }
 
     /**
