@@ -3545,7 +3545,7 @@ public class PacketEncoder_v766 extends PacketEncoder {
             case ShapedRecipeData shaped -> ShapedRecipeData.of(
                     shaped.getType(), shaped.getId(), shaped.getWidth(), shaped.getHeight(),
                     new ArrayList<>(shaped.getIngredients()), copyItems(shaped.getResults()), shaped.getUuid(),
-                    shaped.getTag(), shaped.getPriority(), shaped.getNetId(), shaped.isAssumeSymetry(),
+                    shaped.getTag(), shaped.getPriority(), shaped.getNetId(), shaped.isAssumeSymmetry(),
                     copyRequirement(shaped.getRequirement())
             );
             case ShapelessRecipeData shapeless -> ShapelessRecipeData.of(
