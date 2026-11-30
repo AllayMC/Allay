@@ -195,6 +195,19 @@ public class AllayNetherNetInterface extends AllayNetworkInterface {
                 "The NetherNet media port must be in the range 1–65535 (configure transport.nethernet.media-port explicitly if automatic selection overflows)"
         );
 
+        String certificate = httpsSettings.certificateFile();
+        String privateKey = httpsSettings.privateKeyFile();
+        if ((certificate == null || certificate.isBlank()) != (privateKey == null || privateKey.isBlank())) {
+            throw new IllegalStateException("Both NetherNet HTTPS certificate and private key must be configured together");
+        }
+
+        int networkThreadNumber = networkSettings.networkThreadNumber();
+        Preconditions.checkArgument(networkThreadNumber >= 0, "networkThreadNumber must be >= 0");
+
+        // Validate addresses before allocating signaling or event-loop resources.
+        InetSocketAddress signalingAddress = new InetSocketAddress(networkSettings.ip(), signalingPort);
+        InetSocketAddress mediaAddress = new InetSocketAddress(networkSettings.ip(), mediaPort);
+
         this.motd = genericSettings.motd();
         this.subMotd = genericSettings.subMotd();
         this.maxPlayerCount = genericSettings.maxPlayerCount();
@@ -206,34 +219,21 @@ public class AllayNetherNetInterface extends AllayNetworkInterface {
                 .setIdentity(identity)
                 .setTokenTrust(networkSettings.xboxAuth() ? TokenTrust.MINECRAFT_AUTH : TokenTrust.ANY)
                 .setMotdProvider((host, remoteAddress, client) -> createPongData());
-        String certificate = httpsSettings.certificateFile();
-        String privateKey = httpsSettings.privateKeyFile();
-
-        if ((certificate == null || certificate.isBlank()) != (privateKey == null || privateKey.isBlank())) {
-            throw new IllegalStateException("Both NetherNet HTTPS certificate and private key must be configured together");
-        }
 
         if (certificate != null && !certificate.isBlank()) {
             signalingBuilder.setHttpsPem(Path.of(certificate).toFile(), Path.of(privateKey).toFile());
         }
 
-        if (!nethernetSettings.advertisedAddresses().isEmpty()) {
-            signalingBuilder.setAdvertisedAddresses(nethernetSettings.advertisedAddresses());
+        var advertisedAddresses = nethernetSettings.advertisedAddresses();
+        if (advertisedAddresses != null && !advertisedAddresses.isEmpty()) {
+            signalingBuilder.setAdvertisedAddresses(advertisedAddresses);
         }
 
-        this.signaling = signalingBuilder.build();
-
-        int networkThreadNumber = networkSettings.networkThreadNumber();
-        Preconditions.checkArgument(networkThreadNumber >= 0, "networkThreadNumber must be >= 0");
-        var threadFactory = new ThreadFactoryBuilder().setNameFormat("NetherNet Server IO #%d").setDaemon(true).build();
-        IoHandlerFactory ioHandlerFactory = NioIoHandler.newFactory();
-        this.eventLoopGroup = new MultiThreadIoEventLoopGroup(networkThreadNumber, threadFactory, ioHandlerFactory);
-
-        // Bind HTTP signaling and ICE to their respective addresses.
-        InetSocketAddress signalingAddress = new InetSocketAddress(networkSettings.ip(), signalingPort);
-        InetSocketAddress mediaAddress = new InetSocketAddress(networkSettings.ip(), mediaPort);
-
         try {
+            this.signaling = signalingBuilder.build();
+            var threadFactory = new ThreadFactoryBuilder().setNameFormat("NetherNet Server IO #%d").setDaemon(true).build();
+            IoHandlerFactory ioHandlerFactory = NioIoHandler.newFactory();
+            this.eventLoopGroup = new MultiThreadIoEventLoopGroup(networkThreadNumber, threadFactory, ioHandlerFactory);
             this.serverChannel = new ServerBootstrap()
                     .group(this.eventLoopGroup)
                     .channelFactory(NetherNetChannelFactory.server(this.signaling))
@@ -243,7 +243,7 @@ public class AllayNetherNetInterface extends AllayNetworkInterface {
                     .syncUninterruptibly()
                     .channel();
         } catch (Throwable throwable) {
-            // Release both signaling and I/O threads if binding fails so no
+            // Release both signaling and I/O threads if setup or binding fails so no
             // listener or background executor leaks across retries.
             closeResources(null, this.signaling, this.eventLoopGroup);
             this.signaling = null;

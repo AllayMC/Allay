@@ -28,6 +28,7 @@ dependencies {
     api(libs.commonsio)
     api(libs.mcterminal)
     api(libs.jline.reader)
+    api(platform(libs.netty.bom))
     api(libs.netty.epoll)
     api(libs.netty.kqueue)
     api(libs.fastreflect)

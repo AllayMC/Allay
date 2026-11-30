@@ -7,6 +7,7 @@ import io.netty.channel.EventLoopGroup;
 import io.netty.channel.embedded.EmbeddedChannel;
 import io.netty.util.concurrent.Future;
 import org.allaymc.api.player.GameMode;
+import org.allaymc.api.player.PlayerManager;
 import org.allaymc.api.server.Server;
 import org.allaymc.api.world.World;
 import org.allaymc.api.world.WorldData;
@@ -17,6 +18,7 @@ import org.allaymc.server.player.AllayLoginData;
 import org.allaymc.server.player.AllayPlayer;
 import org.allaymc.testutils.AllayTestExtension;
 import org.cloudburstmc.netty.channel.nethernet.signaling.NetherNetHTTPServerSignaling;
+import org.cloudburstmc.netty.channel.nethernet.signaling.PongData;
 import org.cloudburstmc.protocol.bedrock.BedrockPeer;
 import org.cloudburstmc.protocol.bedrock.BedrockServerSession;
 import org.cloudburstmc.protocol.bedrock.netty.BedrockBatchWrapper;
@@ -26,12 +28,22 @@ import org.cloudburstmc.protocol.bedrock.netty.codec.encryption.BedrockEncryptio
 import org.cloudburstmc.protocol.bedrock.util.EncryptionUtils;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.api.io.TempDir;
 import org.mockito.MockedStatic;
 
 import javax.crypto.SecretKey;
 import javax.crypto.spec.SecretKeySpec;
+import java.net.DatagramSocket;
+import java.net.InetAddress;
 import java.net.InetSocketAddress;
+import java.net.ServerSocket;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Path;
+import java.time.Duration;
 import java.util.Arrays;
 import java.util.concurrent.TimeUnit;
 
@@ -237,5 +249,96 @@ class AllayNetherNetInterfaceTest {
         verify(signaling).close();
         verify(group).shutdownGracefully(0, 1, TimeUnit.SECONDS);
         verify(shutdownFuture).syncUninterruptibly();
+    }
+
+    /**
+     * Starts an {@code AllayNetherNetInterface} against loopback ephemeral ports
+     * with a {@code null} advertised-address list and queries its live HTTP
+     * {@code /v1/join} endpoint. The response must return HTTP {@code 200} with
+     * a valid {@code PongData} payload under the aligned Netty 4.2 runtime, and
+     * shutdown must release the listener cleanly.
+     */
+    @Test
+    void shouldServeHttpStatusPongOverAlignedNettyPipeline(@TempDir Path tempDir) throws Exception {
+        int signalingPort;
+        try (ServerSocket socket = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
+            signalingPort = socket.getLocalPort();
+        }
+        int mediaPort;
+        try (DatagramSocket socket = new DatagramSocket(0, InetAddress.getLoopbackAddress())) {
+            mediaPort = socket.getLocalPort();
+        }
+
+        var realSettings = AllayServer.getSettings();
+        int expectedGameType = switch (realSettings.genericSettings().defaultGameMode()) {
+            case CREATIVE -> 1;
+            case ADVENTURE -> 2;
+            default -> 0;
+        };
+        boolean expectedXboxAuth = realSettings.networkSettings().xboxAuth();
+
+        var server = mock(Server.class);
+        var playerManager = mock(PlayerManager.class);
+        when(server.getPlayerManager()).thenReturn(playerManager);
+        when(playerManager.getPlayerCount()).thenReturn(2);
+
+        var settings = mock(ServerSettings.class);
+        var genericSettings = mock(ServerSettings.GenericSettings.class);
+        var networkSettings = mock(ServerSettings.NetworkSettings.class);
+        var transport = mock(ServerSettings.NetworkSettings.Transport.class);
+        var raknet = mock(ServerSettings.NetworkSettings.Transport.Raknet.class);
+        var nethernetSettings = mock(ServerSettings.NetworkSettings.Transport.Nethernet.class);
+        var httpsSettings = mock(ServerSettings.NetworkSettings.Transport.Nethernet.Https.class);
+
+        when(settings.genericSettings()).thenReturn(genericSettings);
+        when(settings.networkSettings()).thenReturn(networkSettings);
+        when(genericSettings.motd()).thenReturn("Allay HTTP Test");
+        when(genericSettings.subMotd()).thenReturn("HTTP World");
+        when(genericSettings.maxPlayerCount()).thenReturn(16);
+
+        when(networkSettings.ip()).thenReturn("127.0.0.1");
+        when(networkSettings.port()).thenReturn(signalingPort);
+        when(networkSettings.xboxAuth()).thenReturn(false);
+        when(networkSettings.networkThreadNumber()).thenReturn(1);
+        when(networkSettings.transport()).thenReturn(transport);
+        when(transport.raknet()).thenReturn(raknet);
+        when(transport.nethernet()).thenReturn(nethernetSettings);
+        when(nethernetSettings.signalingPort()).thenReturn(signalingPort);
+        when(nethernetSettings.mediaPort()).thenReturn(mediaPort);
+        when(nethernetSettings.identityFile()).thenReturn(tempDir.resolve("identity.pem").toString());
+        when(nethernetSettings.identityDomain()).thenReturn("AllayTest");
+        when(nethernetSettings.advertisedAddresses()).thenReturn(null);
+        when(nethernetSettings.https()).thenReturn(httpsSettings);
+        when(httpsSettings.certificateFile()).thenReturn(null);
+        when(httpsSettings.privateKeyFile()).thenReturn(null);
+
+        var netherNet = new AllayNetherNetInterface(server);
+        try (MockedStatic<AllayServer> allayServer = mockStatic(AllayServer.class)) {
+            allayServer.when(AllayServer::getSettings).thenReturn(settings);
+            netherNet.start();
+
+            HttpClient client = HttpClient.newBuilder()
+                    .connectTimeout(Duration.ofSeconds(5))
+                    .build();
+            HttpRequest request = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + signalingPort + "/v1/join"))
+                    .timeout(Duration.ofSeconds(5))
+                    .GET()
+                    .build();
+            HttpResponse<String> response = client.send(request, HttpResponse.BodyHandlers.ofString());
+
+            assertEquals(200, response.statusCode());
+            PongData pong = PongData.fromJson(response.body());
+            assertEquals("Allay HTTP Test", pong.serverName());
+            assertEquals("HTTP World", pong.levelName());
+            assertEquals(2, pong.playerCount());
+            assertEquals(16, pong.maxPlayerCount());
+            assertEquals(expectedGameType, pong.gameType());
+            assertEquals(netherNet.getNonce(), pong.nonce());
+            assertEquals(expectedXboxAuth, pong.onlineAuth());
+            assertEquals(!expectedXboxAuth, pong.selfSignedAuth());
+        } finally {
+            // Always close the test NetherNet signaling listener and event-loop group.
+            netherNet.shutdown();
+        }
     }
 }
