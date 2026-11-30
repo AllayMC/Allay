@@ -28,6 +28,8 @@ Unless otherwise specified, any version comparison below is the comparison of th
   and independent `raknet`/`nethernet` enablement).
 - Updated the vanilla feature baseline to MCBE 1.26.50.
 - Introduced new multi version architecture (mvv2).
+- Added suspicious sand and suspicious gravel block behavior (falling and breaking without drops; brushing is not yet
+  implemented) (#1844).
 
 ### Changed
 
@@ -40,6 +42,8 @@ Unless otherwise specified, any version comparison below is the comparison of th
 ### Fixed
 
 - Tipped arrow with infinity now can be picked up.
+- Fixed fire blocks not applying direct contact damage to living entities (#1824).
+- Fixed burning zombies not setting targets on fire on melee attacks (#1843).
 - Stairs now form and refresh inner and outer corners when placed or when neighboring blocks change.
 - 1.26.50+ clients get the jigsaw structure data they require before `StartGamePacket`, sent with empty rules like
   Geyser and gophertunnel do, so they no longer disconnect with "missing structure data".
