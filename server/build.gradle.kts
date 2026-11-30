@@ -37,6 +37,13 @@ dependencies {
     api(libs.sentry)
     api(libs.jctools)
     api(libs.caffeine)
+    api(libs.nethernet) {
+        exclude(group = "org.cloudburstmc", module = "nbt")
+        exclude(group = "org.cloudburstmc.fastutil.commons")
+        exclude(group = "org.cloudburstmc.fastutil.maps")
+
+        exclude(group = "dev.opencollab", module = "libdatachannel-java")
+    }
     api(libs.protocol) {
         exclude(group = "org.cloudburstmc", module = "nbt") // Use allaymc's nbt library
         exclude(group = "org.cloudburstmc.fastutil.commons")
@@ -47,6 +54,10 @@ dependencies {
     }
     api(libs.bstats)
     api(libs.lz4.java)
+    api(libs.libdatachannel.java)
+    api(libs.libdatachannel.java.arch.detect) {
+        exclude(group = "dev.opencollab", module = "libdatachannel-java")
+    }
 
     testImplementation(libs.bundles.junit)
     testRuntimeOnly(libs.junit.platform.launcher)

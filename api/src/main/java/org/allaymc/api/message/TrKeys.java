@@ -370,6 +370,11 @@ public interface TrKeys {
     String ALLAY_LANG_SET = "allay:lang.set";
 
     /**
+     * {@literal NetherNet listening on TCP %1 (HTTP signaling) and UDP %2 (ICE media)}
+     */
+    String ALLAY_NETHERNET_STARTED = "allay:nethernet.started";
+
+    /**
      * {@literal Client connected, IP: %1}
      */
     String ALLAY_NETWORK_CLIENT_CONNECTED = "allay:network.client.connected";

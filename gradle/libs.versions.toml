@@ -6,6 +6,9 @@ leveldb = "1.1.0"
 netty = "4.2.20.Final"
 
 [libraries]
+libdatachannel-java = { group = "dev.opencollab", name = "libdatachannel-java", version = "0.24.6.0-20261029.091642-10"}
+libdatachannel-java-arch-detect = { group = "dev.opencollab", name = "libdatachannel-java-arch-detect", version = "0.24.6.0-20261029.091642-10" }
+nethernet = { module = "org.cloudburstmc.netty:netty-transport-nethernet", version = "2.0.0.CR6-SNAPSHOT" }
 # NBT
 nbt = { group = "org.allaymc", name = "nbt", version = "3.0.12" }
 # Protocol

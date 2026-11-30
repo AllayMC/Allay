@@ -24,6 +24,7 @@ import org.allaymc.api.server.ServerState;
 import org.allaymc.api.utils.TextFormat;
 import org.allaymc.server.concurrent.ThreadGuard;
 import org.allaymc.server.eventbus.AllayEventBus;
+import org.allaymc.server.network.AllayNetherNetInterface;
 import org.allaymc.server.network.AllayNetworkManager;
 import org.allaymc.server.network.AllayRakNetInterface;
 import org.allaymc.server.network.protocol.ProtocolRegistry;
@@ -158,8 +159,17 @@ public final class AllayServer implements Server {
      */
     private AllayServer() {
         this.state = new AtomicReference<>(ServerState.STARTING);
-        var rakNetInterface = new AllayRakNetInterface(this);
-        var networkManager = new AllayNetworkManager(rakNetInterface);
+        var networkSettings = SETTINGS.networkSettings();
+        var rakNetInterface = networkSettings.transport().raknet().enable() ? new AllayRakNetInterface(this) : null;
+        var netherNetInterface = networkSettings.transport().nethernet().enable() ? new AllayNetherNetInterface(this) : null;
+        if (rakNetInterface == null && netherNetInterface == null) {
+            throw new IllegalStateException("At least one network transport must be enabled");
+        }
+
+        var defaultInterface = rakNetInterface != null ? rakNetInterface : netherNetInterface;
+        var networkManager = netherNetInterface != null && netherNetInterface != defaultInterface
+                ? new AllayNetworkManager(defaultInterface, netherNetInterface)
+                : new AllayNetworkManager(defaultInterface);
         this.playerManager = new AllayPlayerManager(SETTINGS.storageSettings().savePlayerData() ? new AllayNBTFilePlayerStorage(Path.of("players")) : AllayEmptyPlayerStorage.INSTANCE, networkManager);
         this.worldPool = new AllayWorldPool();
         this.computeThreadPool = createComputeThreadPool();

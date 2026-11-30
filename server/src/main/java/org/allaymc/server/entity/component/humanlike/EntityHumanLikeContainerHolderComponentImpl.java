@@ -14,9 +14,8 @@ import org.cloudburstmc.nbt.NbtType;
  * {@code EntityHumanLikeContainerHolderComponentImpl} supplies armor,
  * main-hand, and offhand containers for humanlike entities. Its load and save
  * handlers persist each equipment group under a separate compound-list tag.
- * Container callbacks resolve the inherited static {@code thisEntity} through
- * suppliers, so later owner injection can change the entity observed by those
- * callbacks.
+ * Container callbacks resolve the owning entity lazily after component
+ * initialization has injected it.
  *
  * @author daoge_cmd
  */
@@ -38,10 +37,9 @@ public class EntityHumanLikeContainerHolderComponentImpl extends EntityContainer
     protected static final String TAG_OFFHAND = "Offhand";
 
     /**
-     * Creates the three equipment containers with deferred entity lookups. The
-     * suppliers read the inherited static {@code thisEntity} when callbacks
-     * run, so construction does not capture an owner before component injection
-     * assigns it.
+     * Creates the three equipment containers with deferred entity lookups.
+     * Their suppliers resolve the owning entity when callbacks run, after
+     * component initialization has injected it.
      */
     public EntityHumanLikeContainerHolderComponentImpl() {
         super();

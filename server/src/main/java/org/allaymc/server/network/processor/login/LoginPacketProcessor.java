@@ -5,10 +5,13 @@ import org.allaymc.api.message.TrKeys;
 import org.allaymc.api.player.Player;
 import org.allaymc.api.server.Server;
 import org.allaymc.server.AllayServer;
+import org.allaymc.server.network.AllayNetherNetInterface;
 import org.allaymc.server.network.processor.ingame.ILoginPacketProcessor;
 import org.allaymc.server.network.protocol.ClientVariant;
 import org.allaymc.server.player.AllayLoginData;
 import org.allaymc.server.player.AllayPlayer;
+import org.cloudburstmc.netty.channel.nethernet.NetherNetChildChannel;
+import org.cloudburstmc.netty.util.nethernet.TransportIdentityBinding;
 import org.cloudburstmc.protocol.bedrock.codec.v2168.Bedrock_v2168;
 import org.cloudburstmc.protocol.bedrock.packet.BedrockPacketType;
 import org.cloudburstmc.protocol.bedrock.packet.LoginPacket;
@@ -73,6 +76,32 @@ public class LoginPacketProcessor extends ILoginPacketProcessor<LoginPacket> {
             log.warn("Failed to decode login packet received from {}. The client will be disconnected", player.getSocketAddress());
             player.disconnect();
             return;
+        }
+
+        if (allayPlayer.getSourceInterface() instanceof AllayNetherNetInterface) {
+            var peer = allayPlayer.getSession().getPeer();
+
+            if (!(peer.getChannel() instanceof NetherNetChildChannel channel)) {
+                log.warn("Rejected NetherNet login from {}: unexpected network channel", player.getSocketAddress());
+                player.disconnect(TrKeys.MC_DISCONNECTIONSCREEN_NOTAUTHENTICATED);
+                return;
+            }
+
+            try {
+                var clientKey = EncryptionUtils.parseKey(loginData.getIdentityPublicKey());
+                var mismatch = TransportIdentityBinding.mismatch(channel, clientKey);
+
+                if (mismatch != null) {
+                    log.warn("Rejected NetherNet login from {}: {}", player.getSocketAddress(), mismatch);
+                    player.disconnect(TrKeys.MC_DISCONNECTIONSCREEN_NOTAUTHENTICATED);
+                    return;
+                }
+            } catch (Exception exception) {
+                log.warn("Failed to bind the NetherNet identity to the Login chain from {}", player.getSocketAddress(), exception);
+
+                player.disconnect(TrKeys.MC_DISCONNECTIONSCREEN_NOTAUTHENTICATED);
+                return;
+            }
         }
 
         if (!selectV2168Codec(allayPlayer, loginData.getGameVersion())) {

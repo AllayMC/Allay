@@ -62,6 +62,18 @@ public class RequestNetworkSettingsPacketProcessor extends ILoginPacketProcessor
         boolean netEasePlayer = isNetEaseClient(allayPlayer);
         allayPlayer.setNetEasePlayer(netEasePlayer);
 
+        var sourceInterface = allayPlayer.getSourceInterface();
+        if (!sourceInterface.supportsProtocolVersion(protocolVersion)) {
+            log.debug(
+                    "Rejected client {} using protocol {} over unsupported transport {}",
+                    player.getSocketAddress(),
+                    protocolVersion,
+                    sourceInterface.getClass().getSimpleName()
+            );
+            player.disconnect(TrKeys.MC_DISCONNECTIONSCREEN_BODY_VERSIONNOTSUPPORTED);
+            return;
+        }
+
         if (netEasePlayer) {
             if (!settings.neteaseClientSupport()) {
                 log.debug("Rejected NetEase client connection from {} - NetEase support is disabled",

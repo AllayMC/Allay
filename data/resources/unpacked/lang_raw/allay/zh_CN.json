@@ -72,6 +72,7 @@
   "gui.plugin.website": "网站",
   "gui.ram.label": "已使用: %1mb (%2% 空闲)",
   "lang.set": "服务器语言已设置为 %1",
+  "nethernet.started": "NetherNet 正在 TCP %1（HTTP 信令）和 UDP %2（ICE 媒体）上监听",
   "network.client.connected": "客户端已连接, 地址: %1",
   "network.client.disconnected": "客户端断开连接, 地址: %1",
   "network.interface.started": "网络接口已在 %1:%2 和 [%3]:%4 启动 (%5 毫秒)",

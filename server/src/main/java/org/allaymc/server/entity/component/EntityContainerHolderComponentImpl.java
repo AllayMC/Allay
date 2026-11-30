@@ -22,12 +22,11 @@ public class EntityContainerHolderComponentImpl extends BaseContainerHolder impl
 
 
     /**
-     * {@code thisEntity} is the injected entity used for game-rule lookup.
-     * This field is static, so later component injection replaces the
-     * reference shared by all instances.
+     * The entity that owns this component, injected during component initialization.
+     * Used for entity-specific operations such as accessing the world's game rules.
      */
     @ComponentObject
-    protected static Entity thisEntity;
+    protected Entity thisEntity;
 
     /**
      * Creates an inventory holder and registers the supplied container

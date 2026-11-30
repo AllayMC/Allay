@@ -13,6 +13,7 @@ import org.allaymc.server.eventbus.event.network.NettyPipelineInitEvent;
 import org.allaymc.server.player.AllayPlayer;
 import org.cloudburstmc.protocol.bedrock.BedrockServerSession;
 
+import java.net.InetSocketAddress;
 import java.util.OptionalInt;
 
 /**
@@ -95,6 +96,14 @@ public abstract class AllayNetworkInterface implements NetworkInterface {
     }
 
     /**
+     * Returns whether clients using the specified Bedrock protocol version can
+     * connect through this transport. Custom transports accept all versions by default.
+     */
+    public boolean supportsProtocolVersion(int protocolVersion) {
+        return true;
+    }
+
+    /**
      * Admits a transport session through the shared player connection path.
      * The method disconnects banned addresses before player creation and stores
      * an accepted address's player in {@code PLAYER_ATTRIBUTE_KEY} before calling
@@ -110,7 +119,13 @@ public abstract class AllayNetworkInterface implements NetworkInterface {
      */
     protected void initPlayerSession(BedrockServerSession session) {
         var server = Server.getInstance();
-        var ip = AllayStringUtils.fastTwoPartSplit(session.getSocketAddress().toString().substring(1), ":", "")[0];
+        var socketAddress = session.getSocketAddress();
+        String ip;
+        if (socketAddress instanceof InetSocketAddress inetAddress) {
+            ip = inetAddress.getAddress() == null ? inetAddress.getHostString() : inetAddress.getAddress().getHostAddress();
+        } else {
+            ip = AllayStringUtils.fastTwoPartSplit(socketAddress.toString().substring(1), ":", "")[0];
+        }
         if (server.getPlayerManager().isIPBanned(ip)) {
             session.disconnect(I18n.get().tr(TrKeys.ALLAY_DISCONNECT_BANIP));
             return;

@@ -10,6 +10,8 @@ import org.allaymc.api.message.LangCode;
 import org.allaymc.api.player.GameMode;
 import org.allaymc.api.world.data.Difficulty;
 
+import java.util.ArrayList;
+import java.util.List;
 import java.util.UUID;
 
 /**
@@ -301,6 +303,60 @@ public class ServerSettings extends OkaeriConfig {
         @Comment("Recommended: 4096 for small servers, 8192-16384 for larger servers")
         @CustomKey("max-chunk-cache-blobs")
         private int maxChunkCacheBlobs = 4096;
+
+        private Transport transport = new Transport();
+
+        @Getter
+        @Accessors(fluent = true)
+        public static class Transport extends OkaeriConfig {
+
+            private Nethernet nethernet = new Nethernet();
+
+            private Raknet raknet = new Raknet();
+
+            @Getter
+            @Accessors(fluent = true)
+            public static class Nethernet extends OkaeriConfig {
+                private boolean enable = true;
+
+                @CustomKey("identity-file")
+                private String identityFile = "keys/identity.pem";
+
+                @CustomKey("identity-domain")
+                private String identityDomain = "Allay";
+
+                @CustomKey("advertised-addresses")
+                @Comment("Addresses advertised to clients. Leave empty to use automatically detected addresses.")
+                private List<String> advertisedAddresses = new ArrayList<>();
+
+                @CustomKey("signaling-port")
+                @Comment("HTTP signaling port. Set to 0 to use network-settings.port.")
+                private int signalingPort = 0;
+
+                @CustomKey("media-port")
+                @Comment("UDP media port. Set to 0 to automatically select the port after RakNet ports.")
+                private int mediaPort = 0;
+
+                private Https https = new Https();
+
+                @Getter
+                @Accessors(fluent = true)
+                public static class Https extends OkaeriConfig {
+
+                    @CustomKey("certificate-file")
+                    private String certificateFile;
+
+                    @CustomKey("private-key-file")
+                    private String privateKeyFile;
+                }
+            }
+
+            @Getter
+            @Accessors(fluent = true)
+            public static class Raknet extends OkaeriConfig {
+                private boolean enable = true;
+            }
+        }
 
         /**
          * {@code CompressionAlgorithm} identifies the packet compression requested
