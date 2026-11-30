@@ -51,9 +51,9 @@ import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
 /**
- * {@code AllayNetherNetInterfaceTest} verifies NetherNet pipeline encryption
- * placement, protocol version gating, identity verification, pong data
- * generation, and fault-tolerant resource cleanup.
+ * {@code AllayNetherNetInterfaceTest} verifies NetherNet pipeline framing,
+ * encryption opt-out, identity verification, pong data generation, and
+ * fault-tolerant resource cleanup.
  */
 @ExtendWith(AllayTestExtension.class)
 class AllayNetherNetInterfaceTest {
@@ -131,17 +131,18 @@ class AllayNetherNetInterfaceTest {
     }
 
     /**
-     * Checks NetherNet protocol version gating around the 1.26.60 boundary.
-     * Versions older than {@code 2225} must be rejected, while {@code 2225} and
-     * newer versions must be accepted.
+     * Checks that NetherNet opts out of Bedrock-layer packet encryption while
+     * RakNet keeps it enabled. NetherNet already rides WebRTC DTLS and real
+     * clients reply to Bedrock encryption handshakes in plaintext.
      */
     @Test
-    void shouldRequireProtocolV2225OrNewer() {
-        var netherNet = new AllayNetherNetInterface(mock(Server.class));
+    void shouldDisableBedrockNetworkEncryptionForNetherNet() {
+        var server = mock(Server.class);
+        var netherNet = new AllayNetherNetInterface(server);
+        var rakNet = new AllayRakNetInterface(server);
 
-        assertFalse(netherNet.supportsProtocolVersion(2193));
-        assertTrue(netherNet.supportsProtocolVersion(2225));
-        assertTrue(netherNet.supportsProtocolVersion(2259));
+        assertFalse(netherNet.supportsNetworkEncryption());
+        assertTrue(rakNet.supportsNetworkEncryption());
     }
 
     /**

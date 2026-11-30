@@ -98,12 +98,12 @@ public abstract class AllayNetworkInterface implements NetworkInterface {
     }
 
     /**
-     * Returns whether clients using the specified Bedrock protocol version can
-     * connect through this transport. Custom transports accept all versions by
-     * default, while transports with minimum wire requirements override this
-     * check to reject older clients during network-settings negotiation.
+     * Returns whether this transport negotiates Bedrock-layer packet encryption
+     * during login. Transports without underlying transport encryption return
+     * {@code true} by default, while transports already protected by DTLS such as
+     * NetherNet override this method to skip the Bedrock encryption handshake.
      */
-    public boolean supportsProtocolVersion(int protocolVersion) {
+    public boolean supportsNetworkEncryption() {
         return true;
     }
 

@@ -28,7 +28,6 @@ import org.cloudburstmc.netty.util.nethernet.TransportIdentityBinding;
 import org.cloudburstmc.protocol.bedrock.BedrockPeer;
 import org.cloudburstmc.protocol.bedrock.BedrockServerSession;
 import org.cloudburstmc.protocol.bedrock.PacketDirection;
-import org.cloudburstmc.protocol.bedrock.codec.v2225.Bedrock_v2225;
 import org.cloudburstmc.protocol.bedrock.netty.BedrockBatchWrapper;
 import org.cloudburstmc.protocol.bedrock.netty.codec.FrameIdCodec;
 import org.cloudburstmc.protocol.bedrock.netty.codec.compression.CompressionCodec;
@@ -46,7 +45,7 @@ import java.util.List;
 import java.util.concurrent.TimeUnit;
 
 /**
- * {@code AllayNetherNetInterface} accepts Bedrock 1.26.60+ sessions over
+ * {@code AllayNetherNetInterface} accepts Bedrock sessions over
  * NetherNet WebRTC data channels using HTTP/HTTPS signaling and UDP ICE media.
  * Startup loads or creates the operator identity, builds the signaling service,
  * and binds the Netty server channel; failures during bind release both
@@ -58,12 +57,13 @@ import java.util.concurrent.TimeUnit;
  * <p>
  * NetherNet frames Bedrock batches without the RakNet {@code 0xFE} header byte,
  * so {@code NetherNetBatchCodec} is installed under {@code FrameIdCodec.NAME}.
- * Keeping that handler name at the {@code ByteBuf}-to-{@code BedrockBatchWrapper}
- * boundary ensures {@code BedrockPeer.enableEncryption} inserts its cipher
- * handlers after framing, where messages are already batch wrappers. Login
- * verification binds each accepted {@code NetherNetChildChannel} to the login
- * chain's public key through {@code TransportIdentityBinding} so replayed
- * chains cannot be attached to another signaling session.
+ * Because WebRTC DTLS already encrypts the transport and Bedrock clients answer
+ * Bedrock encryption handshakes in plaintext over NetherNet,
+ * {@link #supportsNetworkEncryption()} returns {@code false} so login skips
+ * Bedrock-layer encryption. Login verification instead binds each accepted
+ * {@code NetherNetChildChannel} to the login chain's public key through
+ * {@code TransportIdentityBinding} so replayed chains cannot be attached to
+ * another signaling session.
  */
 @Slf4j
 public class AllayNetherNetInterface extends AllayNetworkInterface {
@@ -110,13 +110,15 @@ public class AllayNetherNetInterface extends AllayNetworkInterface {
     }
 
     /**
-     * Returns whether the supplied Bedrock protocol version is permitted over
-     * NetherNet. NetherNet transport support requires protocol {@code 2225}
-     * (1.26.60) or newer, so older clients are rejected during negotiation.
+     * Returns {@code false} because NetherNet sessions are already encrypted by
+     * WebRTC DTLS. Bedrock clients answer {@code ServerToClientHandshakePacket}
+     * in plaintext over NetherNet, so skipping Bedrock-layer encryption avoids
+     * cipher mismatch failures while {@link #verifyLoginIdentity} binds the login
+     * chain to the signaling session.
      */
     @Override
-    public boolean supportsProtocolVersion(int protocolVersion) {
-        return protocolVersion >= Bedrock_v2225.CODEC.getProtocolVersion();
+    public boolean supportsNetworkEncryption() {
+        return false;
     }
 
     /**

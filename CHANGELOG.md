@@ -23,7 +23,7 @@ Unless otherwise specified, any version comparison below is the comparison of th
 - Added support for MCBE 1.26.40 and its 1.26.44 protocol hotfix.
 - Added support for MCBE 1.26.45, 1.26.50, and 1.26.60.
 - Added support for NetEase protocol v860 (Minecraft 1.21.124).
-- Added built-in NetherNet (WebRTC) transport support for MCBE 1.26.60+ clients alongside RakNet, configurable under
+- Added built-in NetherNet (WebRTC) transport support alongside RakNet, configurable under
   `network-settings.transport` in `server-settings.yml` (HTTP/HTTPS signaling, UDP ICE media, operator identity key,
   and independent `raknet`/`nethernet` enablement).
 - Updated the vanilla feature baseline to MCBE 1.26.50.

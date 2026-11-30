@@ -20,13 +20,10 @@ import org.cloudburstmc.protocol.bedrock.packet.RequestNetworkSettingsPacket;
 /**
  * {@code RequestNetworkSettingsPacketProcessor} selects a client's exact protocol
  * and negotiates compression before login packets use that protocol. Transport
- * compatibility checks ({@code supportsProtocolVersion}) run first so
- * transports such as NetherNet can reject unsupported older protocol versions
- * before registry lookup. Transport classification then selects the
- * international or NetEase registry branch, and configuration can reject either
- * client category before lookup. Unsupported versions outside a branch's range
- * receive an old-client or old-server status; gaps within that range disconnect
- * without choosing a nearby protocol.
+ * classification selects the international or NetEase registry branch, and
+ * configuration can reject either client category before lookup. Unsupported
+ * versions outside a branch's range receive an old-client or old-server status;
+ * gaps within that range disconnect without choosing a nearby protocol.
  *
  * <p>
  * The selected protocol is installed before settings are sent, but compression
@@ -44,8 +41,7 @@ public class RequestNetworkSettingsPacketProcessor extends ILoginPacketProcessor
 
     /**
      * Installs the requested protocol and enables compression after sending valid
-     * settings. The player must be an {@code AllayPlayer}; the source
-     * transport's {@code supportsProtocolVersion} gate, NetEase policy, and
+     * settings. The player must be an {@code AllayPlayer}; transport policy and
      * exact-version lookup determine whether negotiation reaches installation.
      *
      * <p>
@@ -65,18 +61,6 @@ public class RequestNetworkSettingsPacketProcessor extends ILoginPacketProcessor
 
         boolean netEasePlayer = isNetEaseClient(allayPlayer);
         allayPlayer.setNetEasePlayer(netEasePlayer);
-
-        var sourceInterface = allayPlayer.getSourceInterface();
-        if (!sourceInterface.supportsProtocolVersion(protocolVersion)) {
-            log.debug(
-                    "Rejected client {} using protocol {} over unsupported transport {}",
-                    player.getSocketAddress(),
-                    protocolVersion,
-                    sourceInterface.getClass().getSimpleName()
-            );
-            player.disconnect(TrKeys.MC_DISCONNECTIONSCREEN_BODY_VERSIONNOTSUPPORTED);
-            return;
-        }
 
         if (netEasePlayer) {
             if (!settings.neteaseClientSupport()) {

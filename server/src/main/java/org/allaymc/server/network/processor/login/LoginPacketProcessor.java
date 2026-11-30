@@ -36,7 +36,9 @@ import java.util.regex.Pattern;
  * submission after listener rejection; this handler does not check submission
  * or delivery before enabling the cipher. Setup errors disconnect this
  * connection without restoring earlier login data, encryption flags, or a
- * previously displaced connection. Disabling encryption delegates completion
+ * previously displaced connection. Disabling encryption in server settings or
+ * using a transport whose {@code supportsNetworkEncryption} returns
+ * {@code false} (such as DTLS-encrypted NetherNet) delegates completion
  * immediately instead of waiting for a handshake packet.
  *
  * @author daoge_cmd
@@ -65,8 +67,9 @@ public class LoginPacketProcessor extends ILoginPacketProcessor<LoginPacket> {
      * and login waits for acknowledgement. The send path can reject the packet
      * without throwing; this handler still enables encryption without checking
      * submission or delivery. The setup catch disconnects after any earlier effects
-     * without resetting the encryption flag. With encryption disabled,
-     * {@code completeLogin} runs directly and owns its final admission decisions.
+     * without resetting the encryption flag. When encryption is disabled in server
+     * settings or unsupported by the source transport, {@code completeLogin} runs
+     * directly and owns its final admission decisions.
      */
     @Override
     public void handle(Player player, LoginPacket packet) {
@@ -133,7 +136,8 @@ public class LoginPacketProcessor extends ILoginPacketProcessor<LoginPacket> {
             }
         }
 
-        if (!AllayServer.getSettings().networkSettings().enableNetworkEncryption()) {
+        if (!AllayServer.getSettings().networkSettings().enableNetworkEncryption()
+                || !allayPlayer.getSourceInterface().supportsNetworkEncryption()) {
             allayPlayer.completeLogin();
             return;
         }
