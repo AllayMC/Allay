@@ -29,23 +29,45 @@ Then, use it to export the following files:
 - `items.json`
 - `recipes.json`
 
+### Capture login-time vanilla packets with `BdsLoginDataDumper`
+
+Login-time datasets that Endstone does not export can be captured directly from a local offline BDS (`online-mode=false`
+in `server.properties`) using the built-in headless dumper:
+
+```bash
+# RakNet (e.g. 1.26.50 or BDS with RakNet enabled)
+./gradlew :data:dumpBdsLoginData --args="--host=127.0.0.1 --port=19132 --protocol=2193"
+
+# NetherNet (1.26.60+ BDS)
+./gradlew :data:dumpBdsLoginData --args="--host=127.0.0.1 --port=19132 --transport=nethernet --protocol=2225"
+```
+
+Files are written to `data/build/bds-dump/` by default; pass `--output=data/resources` to write directly into the
+repository, or `--targets=block_properties,voxel_shapes` to capture a subset. The dumper outputs:
+
+- `block_properties.nbt` (vanilla data-driven block definitions from `StartGamePacket`)
+- `voxel_shapes.json` (structured vanilla voxel shapes from `VoxelShapesPacket`)
+- `trim_data.json` (armor trim patterns and materials from `TrimDataPacket`)
+- `biome_definitions.json` (stripped biome definitions from `BiomeDefinitionListPacket`)
+
 ## 2. Update Resource Files (`data/resources`)
 
 ### Files obtained directly
 
 | File                                                    | Source                                                                                                                    |
 |---------------------------------------------------------|---------------------------------------------------------------------------------------------------------------------------|
-| `biome_definitions.json`                                | [CloudburstMC/Data](https://github.com/CloudburstMC/Data/blob/master/stripped_biome_definitions.json)                     |
+| `block_properties.nbt`, `voxel_shapes.json`             | Captured via `:data:dumpBdsLoginData` from a local offline BDS                                                            |
+| `biome_definitions.json`                                | Captured via `:data:dumpBdsLoginData` or [CloudburstMC/Data](https://github.com/CloudburstMC/Data/blob/master/stripped_biome_definitions.json) |
+| `trim_data.json`                                        | Captured via `:data:dumpBdsLoginData` (rarely changes)                                                                    |
 | `colormap/*`                                            | [Mojang/bedrock-samples](https://github.com/Mojang/bedrock-samples/blob/main/resource_pack/textures/colormap)             |
 | Others (`block_types.json`, `creative_items.nbt`, etc.) | Exported from Endstone                                                                                                    |
 
 ### Manually maintained files
 
-| File                     | Notes                                                                                                              |
-|--------------------------|--------------------------------------------------------------------------------------------------------------------|
-| `block_tags_custom.json` | Update manually if IDs have changed                                                                                |
-| `item_tags_custom.json`  | Same as above                                                                                                      |
-| `trim_data.json`         | Rarely changes; can be updated using [CloudburstMC/ProxyPass](https://github.com/CloudburstMC/ProxyPass) if needed |
+| File                     | Notes                               |
+|--------------------------|-------------------------------------|
+| `block_tags_custom.json` | Update manually if IDs have changed |
+| `item_tags_custom.json`  | Same as above                       |
 
 ## 3. Update Files in `data/resources/unpacked`
 
