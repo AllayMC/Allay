@@ -68,6 +68,7 @@ import org.allaymc.api.world.World;
 import org.allaymc.api.world.chunk.Chunk;
 import org.allaymc.api.world.data.Weather;
 import org.allaymc.api.world.dimension.DimensionType;
+import org.allaymc.api.world.gamerule.GameRule;
 import org.allaymc.api.world.gamerule.GameRules;
 import org.allaymc.api.world.particle.Particle;
 import org.allaymc.api.world.sound.Sound;
@@ -111,6 +112,7 @@ import java.awt.image.BufferedImage;
 import java.net.SocketAddress;
 import java.util.*;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.allaymc.api.utils.AllayNBTUtils.*;
@@ -208,6 +210,13 @@ public class AllayPlayer implements Player {
     @Getter
     @Setter
     protected boolean clientCacheEnabled;
+    /**
+     * {@code worldClockInitialized} tracks whether the first world-clock sync
+     * packet has been emitted for this connection. {@code viewTime} transitions
+     * this flag atomically so v1001+ clients receive {@code InitializeRegistryData}
+     * once before subsequent {@code SyncStateData} updates.
+     */
+    protected final AtomicBoolean worldClockInitialized = new AtomicBoolean(false);
     /**
      * {@code shouldSendCommands} defers command descriptions until a tick divisible
      * by twenty. Additional requests are coalesced while this flag remains set.
@@ -807,11 +816,29 @@ public class AllayPlayer implements Player {
     }
 
     /**
-     * Sends the supplied world time-of-day value through the protocol encoder.
+     * Sends the supplied world time-of-day value and current daylight-cycle
+     * pause state through the protocol encoder. The first invocation on a
+     * connection requests clock-registry initialization for v1001+ encoders,
+     * and later invocations emit state-only updates.
      */
     @Override
     public void viewTime(int timeOfDay) {
-        sendPacket(getProtocol().getEncoder().encodeTime(timeOfDay));
+        boolean paused = isWorldClockPaused();
+        boolean initializeRegistry = worldClockInitialized.compareAndSet(false, true);
+        sendPacket(getProtocol().getEncoder().encodeTime(timeOfDay, paused, initializeRegistry));
+    }
+
+    /**
+     * Returns whether the player's current world has paused the daylight cycle.
+     * Returns {@code false} before {@code controlledEntity} or its world
+     * metadata is attached so early callers do not fail with a null lookup.
+     */
+    private boolean isWorldClockPaused() {
+        var entity = this.controlledEntity;
+        if (entity == null || entity.getWorld() == null || entity.getWorld().getWorldData() == null) {
+            return false;
+        }
+        return !entity.getWorld().getWorldData().<Boolean>getGameRuleValue(GameRule.DO_DAYLIGHT_CYCLE);
     }
 
     /**

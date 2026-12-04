@@ -29,6 +29,8 @@ Unless otherwise specified, any version comparison below is the comparison of th
   mushroom.
 - Chorus plants, fire, and redstone wire now compute and refresh their 1.26.60 directional connection properties on
   placement and neighbor updates.
+- 1.26.30+ clients now receive world time and daylight-cycle pause state via `SyncWorldClocksPacket`, initializing the
+  overworld clock registry on first sync.
 
 # 0.15.0 (API 0.30.0) - 2026/12/1
 

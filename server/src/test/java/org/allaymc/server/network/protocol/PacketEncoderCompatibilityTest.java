@@ -290,10 +290,18 @@ class PacketEncoderCompatibilityTest {
         )) {
             var encoder = protocol.getEncoder();
 
-            var firstTime = encoder.encodeTime(6000);
-            var secondTime = encoder.encodeTime(6000);
+            var firstTime = encoder.encodeTime(6000, false, true);
+            var secondTime = encoder.encodeTime(6000, false, false);
             assertNotSame(firstTime, secondTime);
-            assertEquals(6000, firstTime.getTime());
+            if (protocol.getProtocolVersion() < 1001) {
+                var legacyTime = assertInstanceOf(org.cloudburstmc.protocol.bedrock.packet.SetTimePacket.class, firstTime);
+                assertEquals(6000, legacyTime.getTime());
+            } else {
+                var initClock = assertInstanceOf(org.cloudburstmc.protocol.bedrock.packet.SyncWorldClocksPacket.class, firstTime);
+                assertInstanceOf(org.cloudburstmc.protocol.bedrock.data.clock.InitializeRegistryData.class, initClock.getData());
+                var syncClock = assertInstanceOf(org.cloudburstmc.protocol.bedrock.packet.SyncWorldClocksPacket.class, secondTime);
+                assertInstanceOf(org.cloudburstmc.protocol.bedrock.data.clock.SyncStateData.class, syncClock.getData());
+            }
             assertPacketEncodes(protocol, firstTime);
             assertPacketEncodes(protocol, secondTime);
 

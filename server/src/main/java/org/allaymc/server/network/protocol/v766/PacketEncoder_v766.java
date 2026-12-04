@@ -635,10 +635,13 @@ public class PacketEncoder_v766 extends PacketEncoder {
     }
 
     /**
-     * Creates a world-time packet using the supplied time-of-day tick value.
+     * Creates a {@code SetTimePacket} carrying the supplied time-of-day value
+     * for pre-v1001 clients. The {@code paused} and {@code initializeRegistry}
+     * flags are ignored because older clients track daylight-cycle pause state
+     * from game-rule packets instead of world-clock payloads.
      */
     @Override
-    public SetTimePacket encodeTime(int timeOfDay) {
+    public BedrockPacket encodeTime(int timeOfDay, boolean paused, boolean initializeRegistry) {
         var packet = new SetTimePacket();
         packet.setTime(timeOfDay);
         return packet;

@@ -87,13 +87,21 @@ public class AllayGameRules implements GameRules {
 
     /**
      * Stores the supplied rule value before notifying the bound world's
-     * players. Callers must bind {@code world} and supply the expected value
-     * type; a notification failure does not undo the map replacement.
+     * players. Changing {@link GameRule#DO_DAYLIGHT_CYCLE} also triggers a
+     * time sync so v1001+ clients update their world-clock pause flag
+     * immediately. Callers must bind {@code world} and supply the expected
+     * value type; a notification failure does not undo the map replacement.
      */
     @Override
     public void set(GameRule gameRule, Object value) {
         this.gameRules.put(gameRule, value);
         this.world.getPlayers().forEach(player -> player.viewGameRules(this));
+        // v1001+ clients read daylight-cycle pause state from SyncWorldClocksPacket
+        // rather than GameRulesChangedPacket, so rebroadcast time after toggling it.
+        if (gameRule == GameRule.DO_DAYLIGHT_CYCLE && this.world.getWorldData() != null) {
+            int timeOfDay = this.world.getWorldData().getTimeOfDay();
+            this.world.getPlayers().forEach(player -> player.viewTime(timeOfDay));
+        }
     }
 
     /**

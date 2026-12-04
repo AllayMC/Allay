@@ -348,13 +348,17 @@ public abstract class PacketEncoder {
     }
 
     /**
-     * Encodes the current in-game time of day.
+     * Encodes the current in-game time of day and clock pause state for a
+     * viewer. Pre-v1001 encoders emit {@code SetTimePacket}, while v1001 and
+     * newer encoders emit {@code SyncWorldClocksPacket} using
+     * {@code InitializeRegistryData} when {@code initializeRegistry} is
+     * {@code true} and {@code SyncStateData} afterward.
      *
      * <p> The base implementation returns {@code null}, indicating that this
      * operation has no encoding. Callers must omit a {@code null} result
      * instead of submitting it to the transport.
      */
-    public SetTimePacket encodeTime(int timeOfDay) {
+    public BedrockPacket encodeTime(int timeOfDay, boolean paused, boolean initializeRegistry) {
         return null;
     }
 
