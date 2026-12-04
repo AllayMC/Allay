@@ -971,14 +971,11 @@ public class PacketEncoder_v766 extends PacketEncoder {
                 packet.setData(flame.color().getRGB());
             }
             case ItemBreakParticle itemBreak -> {
-                // Combine runtime item identity in the upper bits with item
-                // metadata below it, matching the item-specific particle
-                // payload layout.
-                var originalType = itemBreak.itemStack().getItemType();
-                var wireType = getData().itemMapping().resolveFallback(originalType);
-                int meta = wireType == originalType ? itemBreak.itemStack().getMeta() : 0;
+                // Combine the target-protocol runtime item identity in the
+                // upper bits with item metadata below it, matching the
+                // item-specific particle payload layout.
                 packet.setType(ParticleType.ICON_CRACK);
-                packet.setData((wireType.getRuntimeId() << 16) | meta);
+                packet.setData(encodePackedItemData(itemBreak.itemStack()));
             }
             case SplashParticle splash -> {
                 packet.setType(LevelEvent.PARTICLE_POTION_SPLASH);
@@ -1968,9 +1965,9 @@ public class PacketEncoder_v766 extends PacketEncoder {
                 }
                 var item = holder.getContainer(ContainerTypes.INVENTORY).getItemInHand();
                 // Eating uses the same packed runtime item ID and metadata
-                // layout as item particles, preserving which held item supplies
-                // the visual.
-                int data = (item.getItemType().getRuntimeId() << 16) | item.getMeta();
+                // layout as item particles, downgrading unsupported items so
+                // older clients resolve a registered icon.
+                int data = encodePackedItemData(item);
                 yield List.of(createEntityEventPacket(entity, EntityEventType.EATING_ITEM, data));
             }
             case SimpleEntityAction.FIREWORK_EXPLODE ->

@@ -36,7 +36,8 @@ public final class ProtocolBlockMapping {
     /**
      * Creates a mapping retaining an immutable defensive copy of
      * {@code overrides}. Callers may mutate the supplied map after construction
-     * without affecting this mapping.
+     * without affecting this mapping, while a {@code null} map throws
+     * {@code NullPointerException}.
      */
     public ProtocolBlockMapping(Int2IntMap overrides) {
         Objects.requireNonNull(overrides, "overrides");
@@ -64,8 +65,9 @@ public final class ProtocolBlockMapping {
 
     /**
      * Translates {@code serverBlockStateHash} to the target protocol's wire
-     * block-state hash, returning {@code serverBlockStateHash} unchanged when
-     * no override is registered.
+     * block-state hash. States absent from the delta table, including unchanged
+     * vanilla states and custom plugin block states, return
+     * {@code serverBlockStateHash} unchanged.
      */
     public int toNetworkHash(int serverBlockStateHash) {
         if (overrides.isEmpty()) {

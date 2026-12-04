@@ -3,20 +3,37 @@ package org.allaymc.server.network.protocol;
 import org.allaymc.api.block.property.enums.MinecraftCorner;
 import org.allaymc.api.block.property.enums.RedstoneSide;
 import org.allaymc.api.block.type.BlockTypes;
+import org.allaymc.api.container.ContainerTypes;
+import org.allaymc.api.container.interfaces.InventoryContainer;
+import org.allaymc.api.entity.action.SimpleEntityAction;
+import org.allaymc.api.entity.interfaces.EntityPlayer;
 import org.allaymc.api.item.type.ItemTypes;
 import org.allaymc.api.registry.Registries;
+import org.allaymc.api.world.particle.ItemBreakParticle;
 import org.allaymc.server.world.chunk.AllayChunkSection;
 import org.allaymc.server.world.chunk.ChunkEncoder;
 import org.allaymc.testutils.AllayTestExtension;
 import org.cloudburstmc.protocol.bedrock.data.definitions.ItemDefinition;
+import org.cloudburstmc.protocol.bedrock.data.inventory.CreativeItemGroup;
+import org.cloudburstmc.protocol.bedrock.packet.EntityEventPacket;
+import org.cloudburstmc.protocol.bedrock.packet.LevelEventPacket;
+import org.joml.Vector3d;
 import org.joml.Vector3i;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
+import java.io.DataOutputStream;
+import java.io.IOException;
 import java.util.Arrays;
+import java.util.Map;
+import java.util.zip.GZIPOutputStream;
 
 import static org.allaymc.api.block.property.type.BlockPropertyTypes.*;
 import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 /**
  * {@code CrossVersionMappingTest} verifies cross-version block-state hash and
@@ -29,9 +46,9 @@ import static org.junit.jupiter.api.Assertions.*;
 class CrossVersionMappingTest {
 
     /**
-     * Checks that v2225 uses identity mappings, older protocols load non-empty
-     * mappings, and protocols sharing the same vanilla palette or item epoch
-     * reuse identical cached mapping instances.
+     * Checks that v2225 uses identity mappings while older registered protocols
+     * load non-empty downgrade tables. Protocols sharing the same vanilla
+     * palette or item epoch must reuse identical cached mapping instances.
      */
     @Test
     void loadsAndSharesMappingsByEpochAcrossRegisteredProtocols() {
@@ -122,8 +139,9 @@ class CrossVersionMappingTest {
 
     /**
      * Verifies pre-1.26.50 (v2168) stair corner stripping, fence/pane/bar
-     * connection stripping, and wool-stair fallback, plus legacy item renaming
-     * ({@code minecraft:iron_chain -> minecraft:chain}) on v827 and v766_NetEase.
+     * connection stripping, and wool-stair fallbacks. It also asserts legacy
+     * item renaming ({@code minecraft:iron_chain -> minecraft:chain}) and
+     * cascading {@code copper_chain} downgrade on v827 and v766_NetEase.
      */
     @Test
     void downgradesV2168ConnectionsAndLegacyV827V766ItemRenames() {
@@ -169,8 +187,155 @@ class CrossVersionMappingTest {
     }
 
     /**
-     * Resolves a required protocol from {@code registry} and fails immediately
-     * if missing.
+     * Verifies that empty creative groups are compacted out of legacy protocols
+     * while preserving valid dense group indexes and server net-ID alignment.
+     * It also confirms that recipes referencing unsupported items are filtered
+     * out of legacy protocol recipe tables.
+     */
+    @Test
+    void compactsEmptyCreativeGroupsAndFiltersUnsupportedRecipesOnLegacyProtocols() {
+        var registry = ProtocolRegistry.getDefault();
+        var v2225 = requireProtocol(registry, ClientVariant.INTERNATIONAL, 2225);
+        var v2193 = requireProtocol(registry, ClientVariant.INTERNATIONAL, 2193);
+        var v766NetEase = requireProtocol(registry, ClientVariant.NETEASE, 766);
+
+        var v2225GroupNames = v2225.getData().creativeGroups().stream()
+                .map(CreativeItemGroup::name)
+                .toList();
+        var v766GroupNames = v766NetEase.getData().creativeGroups().stream()
+                .map(CreativeItemGroup::name)
+                .toList();
+        assertTrue(v2225GroupNames.contains("itemGroup.name.spear"));
+        assertTrue(v2225GroupNames.contains("itemGroup.name.shelf"));
+        assertFalse(v766GroupNames.contains("itemGroup.name.spear"));
+        assertFalse(v766GroupNames.contains("itemGroup.name.shelf"));
+
+        int v766GroupCount = v766NetEase.getData().creativeGroups().size();
+        boolean[] groupHasItem = new boolean[v766GroupCount];
+        for (var entry : v766NetEase.getData().creativeItems()) {
+            assertTrue(entry.groupId() >= 0 && entry.groupId() < v766GroupCount);
+            groupHasItem[entry.groupId()] = true;
+            assertNotNull(Registries.CREATIVE_ITEMS.getEntryByIndex(entry.netId() - 1));
+        }
+        for (boolean hasItem : groupHasItem) {
+            assertTrue(hasItem, "Every creative group sent to v766 must contain at least one supported item");
+        }
+
+        // Legacy protocols omit recipes whose inputs or outputs are unsupported in that version.
+        int v2225RecipeCount = v2225.getData().recipeTable().encodedRecipes().size();
+        int v2193RecipeCount = v2193.getData().recipeTable().encodedRecipes().size();
+        int v766RecipeCount = v766NetEase.getData().recipeTable().encodedRecipes().size();
+        assertTrue(v766RecipeCount < v2225RecipeCount);
+        assertTrue(v2193RecipeCount <= v2225RecipeCount);
+        assertTrue(v766NetEase.getData().recipeTable().recipesByNetworkId().values().stream()
+                .noneMatch(recipe -> recipe.getIdentifier().toString().contains("copper_spear")));
+    }
+
+    /**
+     * Encodes an {@code ItemBreakParticle} and a {@code SimpleEntityAction.EAT}
+     * event holding a 1.26.60-only item on v2193. Both packets must pack the
+     * fallback item's runtime ID with metadata reset to zero.
+     */
+    @Test
+    void downgradesPackedItemRuntimeIdsInParticlesAndEatingEvents() {
+        var registry = ProtocolRegistry.getDefault();
+        var v2193 = requireProtocol(registry, ClientVariant.INTERNATIONAL, 2193);
+
+        var unsupportedStack = ItemTypes.ICE_CRYSTAL.createItemStack(1, 5);
+        int expectedPacked = ItemTypes.PACKED_ICE.getRuntimeId() << 16;
+
+        var particlePackets = v2193.getEncoder().encodeParticle(
+                new ItemBreakParticle(unsupportedStack),
+                new Vector3d(0, 64, 0),
+                0
+        );
+        assertEquals(1, particlePackets.size());
+        var levelEvent = assertInstanceOf(LevelEventPacket.class, particlePackets.iterator().next());
+        assertEquals(expectedPacked, levelEvent.getData());
+
+        var player = mock(EntityPlayer.class);
+        var inventory = mock(InventoryContainer.class);
+        when(player.getRuntimeId()).thenReturn(7L);
+        when(player.hasContainer(ContainerTypes.INVENTORY)).thenReturn(true);
+        when(player.getContainer(ContainerTypes.INVENTORY)).thenReturn(inventory);
+        when(inventory.getItemInHand()).thenReturn(unsupportedStack);
+
+        var eatPackets = v2193.getEncoder().encodeEntityAction(player, SimpleEntityAction.EAT, false);
+        assertEquals(1, eatPackets.size());
+        var entityEvent = assertInstanceOf(EntityEventPacket.class, eatPackets.iterator().next());
+        assertEquals(expectedPacked, entityEvent.getData());
+    }
+
+    /**
+     * Exercises {@link ProtocolMappingLoader#loadBlockMapping(java.io.InputStream)}
+     * and {@link ProtocolItemMapping#fromIdentifierMaps(Map, Map)} on valid and
+     * malformed payloads. Corrupted headers, truncated streams, missing
+     * fallback targets, and chained unsupported fallbacks must fail fast.
+     */
+    @Test
+    void validatesBinaryBlockDeltasAndItemMappingFallbacks() throws IOException {
+        byte[] valid = buildBlockDeltaBytes(
+                ProtocolMappingLoader.BLOCK_MAPPING_MAGIC,
+                ProtocolMappingLoader.BLOCK_MAPPING_VERSION,
+                2,
+                new int[]{101, 202, -303, 404}
+        );
+        var loaded = ProtocolMappingLoader.loadBlockMapping(new ByteArrayInputStream(valid));
+        assertEquals(2, loaded.size());
+        assertEquals(202, loaded.toNetworkHash(101));
+        assertEquals(404, loaded.toNetworkHash(-303));
+        assertEquals(999, loaded.toNetworkHash(999));
+
+        byte[] badMagic = buildBlockDeltaBytes(0x12345678, ProtocolMappingLoader.BLOCK_MAPPING_VERSION, 0, new int[0]);
+        assertThrows(IOException.class, () -> ProtocolMappingLoader.loadBlockMapping(new ByteArrayInputStream(badMagic)));
+
+        byte[] badVersion = buildBlockDeltaBytes(ProtocolMappingLoader.BLOCK_MAPPING_MAGIC, (short) 99, 0, new int[0]);
+        assertThrows(IOException.class, () -> ProtocolMappingLoader.loadBlockMapping(new ByteArrayInputStream(badVersion)));
+
+        byte[] negativeCount = buildBlockDeltaBytes(ProtocolMappingLoader.BLOCK_MAPPING_MAGIC, ProtocolMappingLoader.BLOCK_MAPPING_VERSION, -1, new int[0]);
+        assertThrows(IOException.class, () -> ProtocolMappingLoader.loadBlockMapping(new ByteArrayInputStream(negativeCount)));
+
+        byte[] truncated = buildBlockDeltaBytes(ProtocolMappingLoader.BLOCK_MAPPING_MAGIC, ProtocolMappingLoader.BLOCK_MAPPING_VERSION, 2, new int[]{101, 202});
+        assertThrows(IOException.class, () -> ProtocolMappingLoader.loadBlockMapping(new ByteArrayInputStream(truncated)));
+
+        assertThrows(
+                IllegalStateException.class,
+                () -> ProtocolItemMapping.fromIdentifierMaps(Map.of(), Map.of("minecraft:ice_crystal", "minecraft:does_not_exist"))
+        );
+        assertThrows(
+                IllegalStateException.class,
+                () -> ProtocolItemMapping.fromIdentifierMaps(
+                        Map.of(),
+                        Map.of(
+                                "minecraft:ice_crystal", "minecraft:icicle",
+                                "minecraft:icicle", "minecraft:packed_ice"
+                        )
+                )
+        );
+    }
+
+    /**
+     * Encodes synthetic GZIP-compressed {@code ALBM} block delta bytes for
+     * loader validation tests using the supplied header fields and raw integer
+     * pairs.
+     */
+    private static byte[] buildBlockDeltaBytes(int magic, short version, int count, int[] ints) throws IOException {
+        var baos = new ByteArrayOutputStream();
+        try (var out = new DataOutputStream(new GZIPOutputStream(baos))) {
+            out.writeInt(magic);
+            out.writeShort(version);
+            out.writeInt(count);
+            for (int value : ints) {
+                out.writeInt(value);
+            }
+        }
+        return baos.toByteArray();
+    }
+
+    /**
+     * Resolves a required protocol from {@code registry} by variant and wire
+     * version. The test fails immediately through JUnit assertions if the
+     * expected protocol is not registered.
      */
     private static Protocol requireProtocol(ProtocolRegistry registry, ClientVariant variant, int version) {
         var protocol = registry.resolve(variant, version);

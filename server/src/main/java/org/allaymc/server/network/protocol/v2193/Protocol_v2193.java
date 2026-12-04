@@ -90,7 +90,8 @@ public class Protocol_v2193 extends Protocol_v2169 {
     }
 
     /**
-     * Selects the 1.26.50 ({@code v2193}) block-state downgrade epoch.
+     * Selects the 1.26.50 ({@code v2193}) block-state hash downgrade epoch for
+     * v2193 clients.
      */
     @Override
     protected String getBlockMappingEpoch() {
@@ -98,7 +99,8 @@ public class Protocol_v2193 extends Protocol_v2169 {
     }
 
     /**
-     * Selects the 1.26.50 ({@code v2193}) item downgrade epoch.
+     * Selects the 1.26.50 ({@code v2193}) item rename and fallback epoch for
+     * v2193 clients.
      */
     @Override
     protected String getItemMappingEpoch() {

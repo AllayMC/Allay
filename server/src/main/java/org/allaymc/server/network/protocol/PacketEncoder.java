@@ -115,6 +115,22 @@ public abstract class PacketEncoder {
     }
 
     /**
+     * Packs an item stack's target-protocol runtime ID in the upper sixteen
+     * bits and item metadata in the lower sixteen bits for item-break and
+     * eating particle payloads. Unsupported vanilla items resolve to their
+     * configured fallback runtime ID with metadata reset to zero so legacy
+     * clients never receive an unregistered item identity.
+     */
+    protected final int encodePackedItemData(ItemStack itemStack) {
+        var originalType = itemStack.getItemType();
+        var wireType = data.itemMapping().resolveFallback(originalType);
+        // Reset metadata when downgrading to a fallback item because the
+        // original item's damage or subtype values do not apply to the target.
+        int meta = wireType == originalType ? itemStack.getMeta() : 0;
+        return (wireType.getRuntimeId() << 16) | meta;
+    }
+
+    /**
      * Converts an item stack using this encoder's item and block definitions
      * together with its protocol block and item downgrade mappings. Missing
      * referenced definitions fail conversion, keeping network item identities

@@ -1,5 +1,6 @@
 package org.allaymc.server.network.protocol;
 
+import it.unimi.dsi.fastutil.ints.Int2IntOpenHashMap;
 import it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap;
 import it.unimi.dsi.fastutil.ints.IntOpenHashSet;
 import org.allaymc.api.block.data.BlockTags;
@@ -80,10 +81,10 @@ public abstract class Protocol {
      */
     private final ClientVariant variant;
 
-    // processorRegistry, data, encoder, itemDefinitionRegistry, and
-    // blockDefinitionRegistry are initialized together; initialized publishes
-    // their completed values, while guarded accessors reject observations
-    // before that publication.
+    // processorRegistry, data, encoder, itemDefinitionRegistry,
+    // blockDefinitionRegistry, blockMapping, and itemMapping are initialized
+    // together; initialized publishes their completed values, while guarded
+    // accessors reject observations before that publication.
     /**
      * Frozen processor factories for connections.
      */
@@ -233,18 +234,20 @@ public abstract class Protocol {
     protected abstract PacketEncoder createEncoder(ProtocolData data);
 
     /**
-     * Returns the bundled block-mapping epoch identifier for this protocol, or
-     * {@code null} when this protocol matches the server's vanilla block
-     * baseline and uses identity block-state hashes.
+     * Returns the bundled block-mapping epoch identifier for this protocol.
+     * Returning {@code null} selects {@link ProtocolBlockMapping#IDENTITY} for
+     * protocols matching the server's vanilla block baseline without hash
+     * translation.
      */
     protected String getBlockMappingEpoch() {
         return null;
     }
 
     /**
-     * Returns the bundled item-mapping epoch identifier for this protocol, or
-     * {@code null} when this protocol matches the server's vanilla item
-     * baseline without renames or fallbacks.
+     * Returns the bundled item-mapping epoch identifier for this protocol.
+     * Returning {@code null} selects {@link ProtocolItemMapping#IDENTITY} for
+     * protocols matching the server's vanilla item baseline without renames or
+     * fallbacks.
      */
     protected String getItemMappingEpoch() {
         return null;
@@ -485,13 +488,15 @@ public abstract class Protocol {
     }
 
     /**
-     * Builds creative group payloads using the source registry iteration order.
-     * Group icons are encoded against this protocol's prepared definition
-     * registries, while category labels and names retain their registered group
-     * meaning.
+     * Builds creative group payloads in source registry order, omitting groups
+     * whose entries are all unsupported by {@code itemMapping}. Group icons are
+     * encoded against this protocol's prepared definition registries, while
+     * category labels and names retain their registered group meaning.
      */
     protected List<CreativeItemGroup> createCreativeGroups() {
+        var groupIndexMap = itemMapping.isIdentity() ? null : buildSupportedCreativeGroupIndexes();
         return Registries.CREATIVE_ITEMS.getGroups().stream()
+                .filter(group -> groupIndexMap == null || groupIndexMap.get(group.getIndex()) >= 0)
                 .map(group -> new CreativeItemGroup(
                         switch (group.getCategory().getType()) {
                             case CONSTRUCTION -> CreativeItemCategory.CONSTRUCTION;
@@ -506,13 +511,14 @@ public abstract class Protocol {
     }
 
     /**
-     * Builds creative entries supported by this protocol with their registered
-     * group indexes and protocol-specific item definitions. Entry indexes are
-     * increased by one for the network ID even when unsupported entries are
-     * omitted, so server-side creative selection lookups by
-     * {@code creativeItemNetworkId - 1} remain aligned.
+     * Builds creative entries supported by this protocol with compact group
+     * indexes matching {@code createCreativeGroups()} and protocol-specific
+     * item definitions. Entry indexes are increased by one for the network ID
+     * even when unsupported entries are omitted, so server-side creative
+     * selection lookups by {@code creativeItemNetworkId - 1} remain aligned.
      */
     protected List<CreativeItemData> createCreativeItems() {
+        var groupIndexMap = itemMapping.isIdentity() ? null : buildSupportedCreativeGroupIndexes();
         // Creative network IDs are positive; preserve entry.index() + 1 across
         // filtered protocols so CraftCreativeActionProcessor resolves the exact entry.
         return Registries.CREATIVE_ITEMS.getEntries().stream()
@@ -520,9 +526,33 @@ public abstract class Protocol {
                 .map(entry -> new CreativeItemData(
                         encodeItemStack(entry.itemStack()),
                         entry.index() + 1,
-                        entry.group().getIndex()
+                        groupIndexMap == null ? entry.group().getIndex() : groupIndexMap.get(entry.group().getIndex())
                 ))
                 .toList();
+    }
+
+    /**
+     * Maps each source creative group index that retains at least one supported
+     * entry to a compact zero-based network group index in source group order.
+     * Groups with no surviving items are absent and default to {@code -1}, so
+     * older clients do not receive empty creative groups with missing labels.
+     */
+    private Int2IntOpenHashMap buildSupportedCreativeGroupIndexes() {
+        var usedGroupIndexes = new IntOpenHashSet();
+        for (var entry : Registries.CREATIVE_ITEMS.getEntries()) {
+            if (itemMapping.isSupported(entry.itemStack().getItemType())) {
+                usedGroupIndexes.add(entry.group().getIndex());
+            }
+        }
+        var remapped = new Int2IntOpenHashMap(usedGroupIndexes.size());
+        remapped.defaultReturnValue(-1);
+        int nextGroupIndex = 0;
+        for (var group : Registries.CREATIVE_ITEMS.getGroups()) {
+            if (usedGroupIndexes.contains(group.getIndex())) {
+                remapped.put(group.getIndex(), nextGroupIndex++);
+            }
+        }
+        return remapped;
     }
 
     /**
@@ -1233,7 +1263,7 @@ public abstract class Protocol {
                     isDescriptorSupported(smithing.getAddition());
             case FurnaceRecipe furnace ->
                     isDescriptorSupported(furnace.getIngredient()) &&
-                    itemMapping.isSupported(furnace.getOutput().getItemType());
+                    Arrays.stream(furnace.getOutputs()).allMatch(out -> itemMapping.isSupported(out.getItemType()));
             case PotionRecipe potion ->
                     itemMapping.isSupported(potion.getIngredient().getItemType()) &&
                     itemMapping.isSupported(potion.getReagent().getItemType()) &&
@@ -1245,7 +1275,9 @@ public abstract class Protocol {
 
     /**
      * Returns whether an ingredient descriptor references only supported items
-     * on this protocol. Non-item descriptors such as tags pass unconditionally.
+     * on this protocol. Concrete {@code ItemTypeDescriptor} instances check
+     * {@code itemMapping.isSupported(...)}, whereas tag descriptors pass
+     * unconditionally because clients match item tags locally.
      */
     private boolean isDescriptorSupported(ItemDescriptor descriptor) {
         if (descriptor instanceof ItemTypeDescriptor itemTypeDescriptor) {
@@ -1256,7 +1288,9 @@ public abstract class Protocol {
 
     /**
      * Encodes a stack using this protocol's prepared item and block registries
-     * together with its cross-version block and item downgrade mappings.
+     * together with its cross-version downgrade mappings. Missing target
+     * definitions fail immediately with {@code IllegalStateException} rather
+     * than emitting unregistered wire identities.
      */
     protected final ItemData encodeItemStack(ItemStack itemStack) {
         return NetworkHelper.toNetwork(itemStack, itemDefinitionRegistry, blockDefinitionRegistry, blockMapping, itemMapping);

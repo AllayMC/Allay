@@ -36,7 +36,8 @@ public class Protocol_v827 extends Protocol_v819 {
     }
 
     /**
-     * Selects the 1.21.100 ({@code v827}) block-state downgrade epoch.
+     * Selects the 1.21.100 ({@code v827}) block-state hash downgrade epoch for
+     * v827 clients.
      */
     @Override
     protected String getBlockMappingEpoch() {

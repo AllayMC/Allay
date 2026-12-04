@@ -50,18 +50,30 @@ import java.util.zip.GZIPOutputStream;
 @Slf4j
 public final class CrossVersionMappingGenerator {
 
-    /** Canonical identifier for the unknown block whose runtime hash is {@code -2}. */
+    /**
+     * {@code UNKNOWN_BLOCK_NAME} identifies the Bedrock unknown block whose
+     * runtime hash is fixed to {@code -2} instead of FNV-1a hashing its NBT.
+     */
     private static final String UNKNOWN_BLOCK_NAME = "minecraft:unknown";
-    /** Maximum cascading fallback depth to prevent cyclic fallback rules. */
+    /**
+     * {@code MAX_FALLBACK_DEPTH} caps cascading fallback rule evaluation so a
+     * cyclic fallback configuration terminates and falls back to the default.
+     */
     private static final int MAX_FALLBACK_DEPTH = 16;
 
-    /** Pretty-printed JSON serializer with HTML escaping disabled for clean diffs. */
+    /**
+     * {@code GSON} serializes item mapping JSON artifacts with deterministic
+     * indentation and unescaped characters so regenerated diffs stay readable.
+     */
     private static final Gson GSON = new GsonBuilder()
             .setPrettyPrinting()
             .disableHtmlEscaping()
             .create();
 
-    /** Latest BedrockData snapshot matching the server's vanilla feature baseline. */
+    /**
+     * {@code LATEST_SNAPSHOT} names the {@code BedrockData} snapshot directory
+     * matching Allay's current server vanilla feature baseline.
+     */
     private static final String LATEST_SNAPSHOT = "1.26.60.6";
 
     /**
@@ -85,9 +97,10 @@ public final class CrossVersionMappingGenerator {
 
     /**
      * Generates cross-version protocol block and item mapping resources from
-     * {@code BedrockData} into {@code data/resources/protocol_mappings}. Callers
-     * may override defaults with {@code --bedrock-data=<dir>},
-     * {@code --fallbacks=<file>}, and {@code --output=<dir>}.
+     * {@code BedrockData} into {@code data/resources/protocol_mappings}.
+     * Callers may override input or output paths with {@code --bedrock-data=},
+     * {@code --fallbacks=}, and {@code --output=}; unrecognized arguments throw
+     * {@code IllegalArgumentException}.
      */
     public static void main(String[] args) throws IOException {
         Path bedrockDataDir = Path.of("../BedrockData");
@@ -148,12 +161,13 @@ public final class CrossVersionMappingGenerator {
      * Computes a sorted map of {@code serverHash -> clientHash} for every state
      * in {@code latestStates} whose hash differs from {@code oldStates}. All
      * emitted target hashes are verified to belong to {@code oldStates} before
-     * returning.
+     * returning, throwing {@code IllegalStateException} if any state cannot
+     * resolve to a valid target hash.
      *
      * <p>
      * Resolution runs five ordered stages: exact hash identity, direct
      * {@code BlockStateUpdaters} inverse lookup, constant-default property
-     * projection, closest-attribute match for expanded property domains, and
+     * projection, closest-attribute matching for expanded property domains, and
      * cascading fallback resolution for newly introduced block types.
      */
     static NavigableMap<Integer, Integer> generateBlockDelta(
@@ -219,8 +233,10 @@ public final class CrossVersionMappingGenerator {
 
     /**
      * Resolves a single canonical server block state to a valid client hash in
-     * the target palette using direct inverse lookup, constant-property
-     * projection, closest-attribute matching, and cascading fallback rules.
+     * the target palette. It checks direct {@code BlockStateUpdaters} matches,
+     * constant-property projection, closest-attribute matching, and cascading
+     * fallback rules in order, returning {@code null} only if no fallback
+     * exists in {@code oldDefaultHashByName}.
      */
     private static Integer resolveBlockClientHash(
             NbtMap canon,
@@ -263,8 +279,10 @@ public final class CrossVersionMappingGenerator {
 
     /**
      * Projects constant-default properties on {@code canon} to their unique
-     * values observed in {@code upgradedToOld}, returning the matched legacy
-     * hash or {@code null} when the projected state is still absent.
+     * values observed in {@code upgradedToOld}. This helper returns the matched
+     * legacy hash when at least one property changes and hits the upgraded
+     * palette, or {@code null} when no property changed or the projected state
+     * is absent.
      */
     private static Integer projectConstantProperties(
             NbtMap canon,
@@ -291,8 +309,9 @@ public final class CrossVersionMappingGenerator {
 
     /**
      * Returns the legacy hash of the entry in {@code candidates} sharing the
-     * largest number of identical property name/value pairs with {@code canon},
-     * breaking ties by the earliest palette entry.
+     * largest number of identical property name/value pairs with {@code canon}.
+     * Callers must supply a non-empty {@code candidates} list; ties keep the
+     * earliest palette entry so selection remains deterministic across runs.
      */
     private static int selectClosestAttributeMatch(NbtMap canon, List<UpgradedEntry> candidates) {
         var targetStates = canon.getCompound("states");
@@ -351,8 +370,17 @@ public final class CrossVersionMappingGenerator {
     /**
      * Computes deterministic item rename and fallback maps between
      * {@code latestItems} and {@code oldItems} using {@code ItemStateUpdaters}
-     * and {@code fallbacks}. Every emitted rename target and fallback target is
-     * validated to exist in {@code oldItems}.
+     * and {@code fallbacks}. Every emitted rename target must exist in
+     * {@code oldItems}, and every fallback target must exist in both
+     * {@code latestItems} and (directly or via rename) {@code oldItems}, or
+     * generation fails with {@code IllegalStateException}.
+     *
+     * <p>
+     * Historical identifiers are sorted with canonical names ahead of legacy
+     * {@code minecraft:item.*} aliases so inverse rename detection prefers the
+     * primary client name. Fallback targets are stored in the latest server
+     * namespace so runtime lookups resolve directly against
+     * {@code Registries.ITEMS} while inheriting legacy renames automatically.
      */
     static GeneratedItemMapping generateItemMapping(
             Set<String> latestItems,
@@ -407,6 +435,11 @@ public final class CrossVersionMappingGenerator {
             // resolves directly to Registries.ITEMS even when that fallback is
             // itself renamed on older protocols (e.g. iron_chain -> chain).
             String serverFallbackKey = latestItems.contains(fallback) ? fallback : clientTarget;
+            if (!latestItems.contains(serverFallbackKey)) {
+                throw new IllegalStateException(
+                        "Resolved fallback " + serverFallbackKey + " for " + latestItem + " is absent from latest items"
+                );
+            }
             fallbackMap.put(latestItem, serverFallbackKey);
         }
 
@@ -536,8 +569,23 @@ public final class CrossVersionMappingGenerator {
      */
     record PatternRule(String prefix, String replacePrefix, String suffix, String replaceSuffix, String target) {
         /**
+         * Validates that a rewrite rule does not specify conflicting prefix and
+         * suffix replacements simultaneously. Ambiguous rules fail fast with
+         * {@code IllegalArgumentException} instead of silently ignoring one
+         * replacement during generation.
+         */
+        PatternRule {
+            if (replacePrefix != null && replaceSuffix != null) {
+                throw new IllegalArgumentException(
+                        "PatternRule cannot set both replacePrefix and replaceSuffix: " + prefix + " / " + suffix
+                );
+            }
+        }
+
+        /**
          * Applies this rewrite rule to {@code id}, returning the rewritten
-         * identifier or {@code null} when the rule does not match or produces
+         * identifier when all configured matchers succeed. Returns {@code null}
+         * when the rule does not match, has no replacement action, or produces
          * an unchanged identifier.
          */
         String apply(String id) {
@@ -583,7 +631,8 @@ public final class CrossVersionMappingGenerator {
             Map<String, String> itemFallbacks
     ) {
         /**
-         * Parses fallback rules from {@code downgrade_fallbacks.json}.
+         * Parses cascading block and item fallback rules from
+         * {@code downgrade_fallbacks.json} into an immutable rule bundle.
          */
         static FallbackRules load(Path path) throws IOException {
             try (var reader = new InputStreamReader(Files.newInputStream(path), StandardCharsets.UTF_8)) {
@@ -601,11 +650,14 @@ public final class CrossVersionMappingGenerator {
 
         /**
          * Resolves {@code blockName} through explicit block fallbacks and block
-         * rewrite patterns until {@code exists} accepts a candidate, returning
-         * {@code defaultBlockFallback} when no rule matches.
+         * rewrite patterns until {@code exists} accepts a candidate. Traversal
+         * stops at {@code MAX_FALLBACK_DEPTH} and returns
+         * {@code defaultBlockFallback} when no rule yields an accepted target.
          */
         String resolveBlock(String blockName, java.util.function.Predicate<String> exists) {
             String current = blockName;
+            // Cap cascading fallback steps so accidental rule cycles terminate
+            // cleanly and fall back to defaultBlockFallback instead of looping.
             for (int depth = 0; depth < MAX_FALLBACK_DEPTH; depth++) {
                 String next = nextBlockCandidate(current);
                 if (next == null) {
@@ -621,11 +673,14 @@ public final class CrossVersionMappingGenerator {
 
         /**
          * Resolves {@code itemName} through item fallbacks, item patterns, and
-         * block fallbacks/patterns until {@code exists} accepts a candidate,
-         * returning {@code defaultItemFallback} when no rule matches.
+         * block rules until {@code exists} accepts a candidate. Traversal stops
+         * at {@code MAX_FALLBACK_DEPTH} and returns {@code defaultItemFallback}
+         * when no rule yields an accepted target.
          */
         String resolveItem(String itemName, java.util.function.Predicate<String> exists) {
             String current = itemName;
+            // Cap cascading fallback steps so accidental rule cycles terminate
+            // cleanly and fall back to defaultItemFallback instead of looping.
             for (int depth = 0; depth < MAX_FALLBACK_DEPTH; depth++) {
                 String next = nextItemCandidate(current);
                 if (next == null) {
@@ -707,8 +762,9 @@ public final class CrossVersionMappingGenerator {
         }
 
         /**
-         * Returns the string member {@code key} from {@code obj} or {@code null}
-         * when absent or JSON null.
+         * Returns the string member {@code key} from {@code obj} when present.
+         * Absent members and explicit JSON null values return {@code null} so
+         * callers treat omitted optional fields uniformly.
          */
         private static String optionalString(JsonObject obj, String key) {
             return obj.has(key) && !obj.get(key).isJsonNull() ? obj.get(key).getAsString() : null;

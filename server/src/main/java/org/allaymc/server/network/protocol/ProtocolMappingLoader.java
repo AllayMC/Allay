@@ -33,21 +33,31 @@ import java.util.zip.GZIPInputStream;
  */
 public final class ProtocolMappingLoader {
 
-    /** Four-byte ASCII magic header {@code "ALBM"} for binary block delta files. */
+    /**
+     * {@code BLOCK_MAPPING_MAGIC} is the four-byte ASCII magic header
+     * {@code "ALBM"} checked at the start of every binary block delta file to
+     * reject unrelated payloads.
+     */
     public static final int BLOCK_MAPPING_MAGIC = 0x414C424D;
-    /** Binary block delta format version supported by this loader. */
+    /**
+     * {@code BLOCK_MAPPING_VERSION} identifies the {@code ALBM} binary schema
+     * version accepted by this loader; files with any other version fail fast.
+     */
     public static final short BLOCK_MAPPING_VERSION = 1;
 
-    /** Classpath directory prefix for bundled block hash delta artifacts. */
+    // BLOCK_RESOURCE_PREFIX and ITEM_RESOURCE_PREFIX locate bundled epoch
+    // mapping files on the server classpath under protocol_mappings/.
+    /** Classpath prefix for block hash delta resources. */
     private static final String BLOCK_RESOURCE_PREFIX = "protocol_mappings/blocks/";
-    /** Classpath directory prefix for bundled item mapping artifacts. */
+    /** Classpath prefix for item mapping JSON resources. */
     private static final String ITEM_RESOURCE_PREFIX = "protocol_mappings/items/";
 
-    // Cached by epoch identifier so inheriting protocols (for example v844..v924)
-    // share one immutable mapping instance instead of duplicating tables.
-    /** Shared cache of loaded block mappings keyed by epoch name. */
+    // BLOCK_CACHE and ITEM_CACHE store immutable mappings keyed by epoch
+    // identifier so inheriting protocols (such as v844 through v924) share one
+    // loaded table instead of duplicating entries in memory.
+    /** Cached block mappings keyed by epoch name. */
     private static final Map<String, ProtocolBlockMapping> BLOCK_CACHE = new ConcurrentHashMap<>();
-    /** Shared cache of loaded item mappings keyed by epoch name. */
+    /** Cached item mappings keyed by epoch name. */
     private static final Map<String, ProtocolItemMapping> ITEM_CACHE = new ConcurrentHashMap<>();
 
     /**
@@ -59,8 +69,8 @@ public final class ProtocolMappingLoader {
     /**
      * Returns the cached {@link ProtocolBlockMapping} for {@code epoch}, or
      * {@link ProtocolBlockMapping#IDENTITY} when {@code epoch} is {@code null}.
-     * Missing or malformed bundled resources fail fast with
-     * {@code IllegalStateException}.
+     * Missing, unreadable, or malformed bundled resources fail initialization
+     * immediately by throwing {@code IllegalStateException}.
      */
     public static ProtocolBlockMapping loadBlockMapping(String epoch) {
         if (epoch == null) {
@@ -72,8 +82,8 @@ public final class ProtocolMappingLoader {
     /**
      * Returns the cached {@link ProtocolItemMapping} for {@code epoch}, or
      * {@link ProtocolItemMapping#IDENTITY} when {@code epoch} is {@code null}.
-     * Missing or malformed bundled resources fail fast with
-     * {@code IllegalStateException}.
+     * Missing, unreadable, or malformed bundled resources fail initialization
+     * immediately by throwing {@code IllegalStateException}.
      */
     public static ProtocolItemMapping loadItemMapping(String epoch) {
         if (epoch == null) {
@@ -84,8 +94,9 @@ public final class ProtocolMappingLoader {
 
     /**
      * Parses a GZIP-compressed {@code ALBM} v1 block delta stream into an
-     * immutable {@link ProtocolBlockMapping}. Invalid magic bytes, unsupported
-     * versions, or negative entry counts throw {@code IOException}.
+     * immutable {@link ProtocolBlockMapping} and closes the supplied stream.
+     * Invalid magic bytes, unsupported format versions, negative entry counts,
+     * or truncated payloads throw {@code IOException}.
      */
     static ProtocolBlockMapping loadBlockMapping(InputStream stream) throws IOException {
         try (var in = new DataInputStream(new BufferedInputStream(new GZIPInputStream(stream)))) {
@@ -115,6 +126,8 @@ public final class ProtocolMappingLoader {
      * Parses an item mapping JSON reader containing optional {@code renamed}
      * and {@code fallbacks} string maps into an immutable
      * {@link ProtocolItemMapping} indexed against {@code Registries.ITEMS}.
+     * Callers retain ownership of closing {@code reader}; missing fallback
+     * targets throw {@code IllegalStateException}.
      */
     static ProtocolItemMapping loadItemMapping(Reader reader) {
         var root = JsonParser.parseReader(reader).getAsJsonObject();
@@ -156,8 +169,9 @@ public final class ProtocolMappingLoader {
     }
 
     /**
-     * Extracts a flat string map from {@code object}, returning an empty map
-     * when {@code object} is {@code null}.
+     * Extracts a flat string map from {@code object} in JSON member order.
+     * When {@code object} is {@code null} or empty, this helper returns an
+     * empty unmodifiable map rather than throwing.
      */
     private static Map<String, String> parseStringMap(JsonObject object) {
         if (object == null || object.isEmpty()) {

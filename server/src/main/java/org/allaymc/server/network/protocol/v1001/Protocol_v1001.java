@@ -36,7 +36,8 @@ public class Protocol_v1001 extends Protocol_v975 {
     }
 
     /**
-     * Selects the 1.26.30 ({@code v1001}) block-state downgrade epoch.
+     * Selects the 1.26.30 ({@code v1001}) block-state hash downgrade epoch for
+     * v1001 clients.
      */
     @Override
     protected String getBlockMappingEpoch() {
@@ -44,7 +45,8 @@ public class Protocol_v1001 extends Protocol_v975 {
     }
 
     /**
-     * Selects the 1.26.30 ({@code v1001}) item downgrade epoch.
+     * Selects the 1.26.30 ({@code v1001}) item rename and fallback epoch for
+     * v1001 clients.
      */
     @Override
     protected String getItemMappingEpoch() {

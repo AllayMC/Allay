@@ -56,7 +56,8 @@ public class Protocol_v944 extends Protocol_v924 {
     }
 
     /**
-     * Selects the 1.26.10 ({@code v944}) block-state downgrade epoch.
+     * Selects the 1.26.10 ({@code v944}) block-state hash downgrade epoch for
+     * v944 clients.
      */
     @Override
     protected String getBlockMappingEpoch() {
@@ -64,7 +65,8 @@ public class Protocol_v944 extends Protocol_v924 {
     }
 
     /**
-     * Selects the 1.26.10 ({@code v944}) item downgrade epoch.
+     * Selects the 1.26.10 ({@code v944}) item rename and fallback epoch for
+     * v944 clients.
      */
     @Override
     protected String getItemMappingEpoch() {

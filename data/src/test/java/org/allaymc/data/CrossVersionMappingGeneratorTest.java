@@ -128,9 +128,9 @@ class CrossVersionMappingGeneratorTest {
     }
 
     /**
-     * Writes a binary delta file through {@code writeBlockDelta} and reloads it
-     * via the same GZIP {@code ALBM} v1 format, verifying exact pair recovery
-     * and passthrough behavior for unmapped hashes.
+     * Writes a binary delta file through {@code writeBlockDelta} and verifies
+     * the emitted GZIP {@code ALBM} v1 header and sorted entry layout. Exact
+     * pair ordering and identity passthrough guarantees must be preserved.
      */
     @Test
     void roundTripsBinaryBlockDeltaFiles(@TempDir Path tempDir) throws IOException {
@@ -152,5 +152,39 @@ class CrossVersionMappingGeneratorTest {
             assertEquals(-99, in.readInt());
         }
         assertTrue(ProtocolBlockMapping.IDENTITY.isIdentity());
+    }
+
+    /**
+     * Supplies a conflicting {@code PatternRule} specifying both prefix and
+     * suffix replacements and a fallback rule targeting an item absent from
+     * {@code latestItems}. Both invalid configurations must fail immediately
+     * rather than emitting silently ignored rules or broken server fallbacks.
+     */
+    @Test
+    void rejectsConflictingPatternRulesAndMissingLatestItemFallbacks() {
+        assertThrows(
+                IllegalArgumentException.class,
+                () -> new CrossVersionMappingGenerator.PatternRule(
+                        "minecraft:a_", "minecraft:b_", "_c", "_d", null
+                )
+        );
+
+        var brokenFallbacks = new CrossVersionMappingGenerator.FallbackRules(
+                "minecraft:info_update",
+                "minecraft:legacy_removed_item",
+                List.of(),
+                Map.of(),
+                List.of(),
+                Map.of("minecraft:new_item", "minecraft:legacy_removed_item")
+        );
+        assertThrows(
+                IllegalStateException.class,
+                () -> CrossVersionMappingGenerator.generateItemMapping(
+                        Set.of("minecraft:new_item"),
+                        Set.of("minecraft:legacy_removed_item"),
+                        ProtocolInfo.ITEM_STATE_UPDATER.getVersion(),
+                        brokenFallbacks
+                )
+        );
     }
 }

@@ -34,15 +34,19 @@ public final class ProtocolItemMapping {
             Int2ObjectMaps.emptyMap()
     );
 
-    // Both maps are keyed by ItemType.getRuntimeId() after resolving string
-    // identifiers against Registries.ITEMS at protocol initialization time.
-    /** Map of server item runtime ID to legacy client identifier name. */
+    // renamedByRuntimeId and fallbackByRuntimeId are both indexed by
+    // ItemType.getRuntimeId() after resolving string identifiers against
+    // Registries.ITEMS during protocol initialization, keeping hot-path
+    // lookups allocation-free.
+    /** Legacy client identifier name by server item runtime ID. */
     private final Int2ObjectMap<String> renamedByRuntimeId;
-    /** Map of unsupported server item runtime ID to supported fallback item type. */
+    /** Supported fallback item type by unsupported server item runtime ID. */
     private final Int2ObjectMap<ItemType<?>> fallbackByRuntimeId;
 
     /**
      * Creates an immutable item mapping from pre-indexed runtime-ID maps.
+     * Defensive copies are stored for non-empty inputs so callers may mutate
+     * the supplied maps afterward without affecting concurrent protocol reads.
      */
     ProtocolItemMapping(
             Int2ObjectMap<String> renamedByRuntimeId,
@@ -61,7 +65,8 @@ public final class ProtocolItemMapping {
      * {@link Registries#ITEMS} into an immutable runtime-ID-indexed mapping.
      * Unrecognized server identifiers are ignored so older mapping tables do
      * not fail if an optional item is absent, while any missing fallback target
-     * throws {@code IllegalStateException}.
+     * or fallback pointing to another unsupported item throws
+     * {@code IllegalStateException}.
      */
     public static ProtocolItemMapping fromIdentifierMaps(
             Map<String, String> renamedByName,
@@ -96,6 +101,17 @@ public final class ProtocolItemMapping {
             fallbacks.put(sourceType.getRuntimeId(), targetType);
         }
 
+        // Verify that every fallback target remains advertised in the target
+        // protocol's item definitions rather than pointing at another omitted item.
+        for (var entry : fallbacks.int2ObjectEntrySet()) {
+            if (fallbacks.containsKey(entry.getValue().getRuntimeId())) {
+                throw new IllegalStateException(
+                        "Fallback item type " + entry.getValue().getIdentifier()
+                                + " is itself marked unsupported in this mapping"
+                );
+            }
+        }
+
         return new ProtocolItemMapping(renamed, fallbacks);
     }
 
@@ -121,7 +137,9 @@ public final class ProtocolItemMapping {
 
     /**
      * Returns the wire identifier name advertised for {@code itemType} in the
-     * target protocol, applying legacy renames when configured.
+     * target protocol. Renamed vanilla items return their legacy client name,
+     * while unchanged vanilla items and custom plugin items return their
+     * registered baseline identifier.
      */
     public String getNetworkIdentifier(ItemType<?> itemType) {
         if (renamedByRuntimeId.isEmpty()) {
@@ -132,9 +150,10 @@ public final class ProtocolItemMapping {
     }
 
     /**
-     * Returns the supported fallback {@link ItemType} for an unsupported item,
-     * or {@code itemType} unchanged when it is already supported by the target
-     * protocol.
+     * Returns the supported fallback {@link ItemType} for an unsupported
+     * vanilla item. Items already supported by the target protocol, including
+     * renamed vanilla items and custom plugin items, return {@code itemType}
+     * unchanged.
      */
     public ItemType<?> resolveFallback(ItemType<?> itemType) {
         if (fallbackByRuntimeId.isEmpty()) {
