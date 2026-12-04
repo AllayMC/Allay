@@ -37,6 +37,8 @@ import java.util.Objects;
  * collections.
  * @param overrideAppearance flag requesting override of the locally equipped
  * appearance
+ * @param profileHash Persona profile hash introduced in MCBE 1.26.40 (v2168),
+ * or {@code null} / empty when absent
  *
  * @author gophertunnel | daoge_cmd
  */
@@ -46,8 +48,29 @@ public record Skin(
         ImageData capeData, String skinGeometry, String animationData, String geometryDataEngineVersion,
         boolean premiumSkin, boolean personaSkin, boolean personaCapeOnClassicSkin, boolean primaryUser, String capeId,
         String fullId, String skinColor, String armSize, List<PersonaPieces> personaPieces,
-        List<PersonaPieceTintColor> pieceTintColors, boolean overrideAppearance
+        List<PersonaPieceTintColor> pieceTintColors, boolean overrideAppearance, String profileHash
 ) {
+
+    /**
+     * Creates a skin without an explicit Persona {@code profileHash} for
+     * callers using the pre-1.26.40 20-argument constructor. Delegates directly
+     * to the canonical record constructor with an empty {@code profileHash}.
+     */
+    public Skin(
+            String skinId, String playFabId, String skinResourcePatch, ImageData skinData, List<AnimationData> animations,
+            ImageData capeData, String skinGeometry, String animationData, String geometryDataEngineVersion,
+            boolean premiumSkin, boolean personaSkin, boolean personaCapeOnClassicSkin, boolean primaryUser, String capeId,
+            String fullId, String skinColor, String armSize, List<PersonaPieces> personaPieces,
+            List<PersonaPieceTintColor> pieceTintColors, boolean overrideAppearance
+    ) {
+        this(
+                skinId, playFabId, skinResourcePatch, skinData, animations,
+                capeData, skinGeometry, animationData, geometryDataEngineVersion,
+                premiumSkin, personaSkin, personaCapeOnClassicSkin, primaryUser, capeId,
+                fullId, skinColor, armSize, personaPieces,
+                pieceTintColors, overrideAppearance, ""
+        );
+    }
 
     /**
      * {@code ARM_SIZE_WIDE} names the wide arm model variant used by skin metadata

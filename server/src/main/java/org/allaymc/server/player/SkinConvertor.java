@@ -16,11 +16,12 @@ import java.util.stream.Collectors;
  *
  * <p>
  * Each direction explicitly maps the texture and expression enums and carries the
- * API-represented metadata into the destination. Protocol builder normalization and
- * fields absent from the API still limit round-trip equivalence: the current builder
- * can represent color separately from its legacy string, and trust and profile-hash
- * fields have no API components. Callers must supply non-{@code null} images, lists,
- * and enum values needed by the selected conversion.
+ * API-represented metadata, including {@code profileHash}, into the destination.
+ * Protocol builder normalization and fields absent from the API still limit
+ * round-trip equivalence: the current builder can represent color separately from
+ * its legacy string, and the protocol {@code trusted} flag has no API component.
+ * Callers must supply non-{@code null} images, lists, and enum values needed by
+ * the selected conversion.
  */
 @UtilityClass
 public final class SkinConvertor {
@@ -93,6 +94,7 @@ public final class SkinConvertor {
                 .personaPieces(serializedPersonaPieces)
                 .tintColors(serializedTintColors)
                 .overridingPlayerAppearance(skin.overrideAppearance())
+                .profileHash(skin.profileHash())
                 .build();
     }
 
@@ -104,9 +106,9 @@ public final class SkinConvertor {
      * <p>
      * Required image and collection values must be present. The conversion reads the
      * protocol's legacy {@code getSkinColor} value directly; a color held only by
-     * its separate color component therefore does not reconstruct that text.
-     * Protocol-only trust and profile-hash fields have no destination API component
-     * and are not preserved.
+     * its separate color component therefore does not reconstruct that text. The
+     * protocol-only {@code trusted} flag has no destination API component and is
+     * not preserved, whereas {@code profileHash} is carried through.
      */
     public static Skin fromSerializedSkin(SerializedSkin serializedSkin) {
         // Clone both texture arrays before constructing the destination so mutable pixels are not
@@ -170,7 +172,8 @@ public final class SkinConvertor {
                 serializedSkin.getArmSize(),
                 personaPieces,
                 tintColors,
-                serializedSkin.isOverridingPlayerAppearance()
+                serializedSkin.isOverridingPlayerAppearance(),
+                serializedSkin.getProfileHash()
         );
     }
 

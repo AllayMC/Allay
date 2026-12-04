@@ -255,7 +255,7 @@ public class AllayLoginData implements LoginData {
      * image dimensions take precedence over length inference, and optional animation
      * and Persona collections are created only when their fields exist.
      */
-    private void decodeSkinData(String skinData, boolean isNetEaseClient) {
+    void decodeSkinData(String skinData, boolean isNetEaseClient) {
         JsonObject skinMap = decodeToken(skinData, isNetEaseClient);
         if (skinMap.has("DeviceModel") && skinMap.has("DeviceId") &&
             skinMap.has("ClientRandomId") && skinMap.has("DeviceOS") &&
@@ -333,6 +333,10 @@ public class AllayLoginData implements LoginData {
 
         if (skinMap.has("PlayFabID")) {
             skinBuilder.playFabId(skinMap.get("PlayFabID").getAsString());
+        }
+
+        if (skinMap.has("ProfileHash") && !skinMap.get("ProfileHash").isJsonNull()) {
+            skinBuilder.profileHash(skinMap.get("ProfileHash").getAsString());
         }
 
         skinBuilder.skinData(this.getImage(skinMap, "Skin"));

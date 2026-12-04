@@ -81,6 +81,33 @@ class SkinConvertorTest {
         var second = SkinConvertor.toSerializedSkin(skin);
         assertNotSame(serialized.getSkinData().getImage(), second.getSkinData().getImage());
         assertNotSame(serialized.getTintColors().getFirst().colors(), second.getTintColors().getFirst().colors());
+        assertEquals("persona-profile-hash-v2168", serialized.getProfileHash());
+        assertEquals("persona-profile-hash-v2168", convertedBack.profileHash());
+    }
+
+    /**
+     * Converts skins built with a {@code null} {@code profileHash} or the
+     * legacy 20-argument constructor to {@code SerializedSkin}. Both paths must
+     * normalize absent hashes to an empty string so v2168+ wire serialization
+     * never writes a {@code null} string.
+     */
+    @Test
+    void absentProfileHashNormalizesToEmptyString() {
+        var skinWithoutHash = createSkin(new byte[]{1}, new byte[]{2}, new byte[]{3}, new ArrayList<>(List.of("#111111")))
+                .toBuilder()
+                .profileHash(null)
+                .build();
+        assertEquals("", SkinConvertor.toSerializedSkin(skinWithoutHash).getProfileHash());
+
+        var legacyCtorSkin = new Skin(
+                "skin-id", "playfab-id", "{\"geometry\":{\"default\":\"geometry.humanoid.custom\"}}",
+                new Skin.ImageData(1, 1, new byte[]{1}), List.of(),
+                new Skin.ImageData(1, 1, new byte[]{2}), "geo", "anim", "1.0.0",
+                false, true, false, true, "cape-id", "full-id", "#abcdef", Skin.ARM_SIZE_WIDE,
+                List.of(), List.of(), true
+        );
+        assertEquals("", legacyCtorSkin.profileHash());
+        assertEquals("", SkinConvertor.toSerializedSkin(legacyCtorSkin).getProfileHash());
     }
 
     /**
@@ -124,6 +151,7 @@ class SkinConvertorTest {
                         "persona_hair", tintColors
                 ))))
                 .overrideAppearance(true)
+                .profileHash("persona-profile-hash-v2168")
                 .build();
     }
 }

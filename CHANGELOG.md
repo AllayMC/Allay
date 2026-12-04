@@ -14,6 +14,8 @@ Unless otherwise specified, any version comparison below is the comparison of th
 
 ### Added
 
+- (API) Added `profileHash` to `Skin` (retaining a backward-compatible 20-argument constructor) to carry MCBE 1.26.40+
+  Persona skin profile hashes.
 - (API) Added the new 1.26.60 vanilla block, item, and entity types (`BlockTypes.DISC_PRESS`, `BlockTypes.ICE_CRYSTAL`,
   `BlockTypes.ICICLE`, `ItemTypes.DISC_PRESS`, `ItemTypes.ICE_CRYSTAL`, `ItemTypes.ICICLE`,
   `ItemTypes.FROSTBITE_SPAWN_EGG`, `EntityTypes.CUSHION`, `EntityTypes.ICE_BALL`), vertical connection properties
@@ -31,6 +33,7 @@ Unless otherwise specified, any version comparison below is the comparison of th
   placement and neighbor updates.
 - 1.26.30+ clients now receive world time and daylight-cycle pause state via `SyncWorldClocksPacket`, initializing the
   overworld clock registry on first sync.
+- 1.26.40+ Persona skin `ProfileHash` values from login payloads are now preserved and forwarded in `SerializedSkin`.
 
 # 0.15.0 (API 0.30.0) - 2026/12/1
 
