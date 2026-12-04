@@ -16,3 +16,11 @@ tasks.register<JavaExec>("dumpBdsLoginData") {
     mainClass.set("org.allaymc.data.dumper.BdsLoginDataDumper")
     workingDir = rootProject.projectDir
 }
+
+tasks.register<JavaExec>("generateProtocolMappings") {
+    group = "allay"
+    description = "Generates cross-version block and item downgrade mapping resources from BedrockData and StateUpdater."
+    classpath = sourceSets.main.get().runtimeClasspath
+    mainClass.set("org.allaymc.data.CrossVersionMappingGenerator")
+    workingDir = rootProject.projectDir
+}

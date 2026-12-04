@@ -1,0 +1,9 @@
+{
+  "renamed": {},
+  "fallbacks": {
+    "minecraft:disc_press": "minecraft:jukebox",
+    "minecraft:frostbite_spawn_egg": "minecraft:stray_spawn_egg",
+    "minecraft:ice_crystal": "minecraft:packed_ice",
+    "minecraft:icicle": "minecraft:packed_ice"
+  }
+}
