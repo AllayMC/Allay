@@ -1868,8 +1868,9 @@ public final class BlockTypeInitializer {
 
     /**
      * Builds and registers a pane using the pane behavior implementation and glass
-     * base component. The four horizontal connection properties preserve the
-     * complete pane state domain from the vanilla palette.
+     * pane base component. The four horizontal connection properties preserve the
+     * complete pane state domain from the vanilla palette while deriving connections
+     * and suppressing ordinary non-silk-touch drops.
      */
     public static BlockType<BlockGlassPaneBehavior> buildGlassPane(BlockId blockId) {
         return AllayBlockType
@@ -1877,7 +1878,7 @@ public final class BlockTypeInitializer {
                 .vanillaBlock(blockId)
                 .setProperties(BlockPropertyTypes.MINECRAFT_CONNECTION_EAST, BlockPropertyTypes.MINECRAFT_CONNECTION_NORTH,
                         BlockPropertyTypes.MINECRAFT_CONNECTION_SOUTH, BlockPropertyTypes.MINECRAFT_CONNECTION_WEST)
-                .setBaseComponentSupplier(BlockGlassBaseComponentImpl::new)
+                .setBaseComponentSupplier(BlockGlassPaneBaseComponentImpl::new)
                 .build();
     }
 
@@ -3247,8 +3248,9 @@ public final class BlockTypeInitializer {
 
     /**
      * Builds and registers copper bars retaining the supplied oxidation level and
-     * counterpart resolver. The four horizontal connection properties preserve
-     * the complete state domain when bars change oxidation or wax state.
+     * counterpart resolver. The four horizontal connection properties and thin-block
+     * base component keep connections synchronized across placement, neighbor
+     * updates, and oxidation or wax transitions.
      */
     public static BlockType<BlockCopperBarsBehavior> buildCopperBars(
             BlockId id, OxidationLevel oxidationLevel,
@@ -3258,7 +3260,60 @@ public final class BlockTypeInitializer {
                 .vanillaBlock(id)
                 .setProperties(BlockPropertyTypes.MINECRAFT_CONNECTION_EAST, BlockPropertyTypes.MINECRAFT_CONNECTION_NORTH,
                         BlockPropertyTypes.MINECRAFT_CONNECTION_SOUTH, BlockPropertyTypes.MINECRAFT_CONNECTION_WEST)
+                .setBaseComponentSupplier(BlockThinBaseComponentImpl::new)
                 .addComponent(new BlockOxidationComponentImpl(oxidationLevel, blockTypeFunction))
+                .build();
+    }
+
+    /**
+     * Registers iron bars and assigns {@code BlockTypes.IRON_BARS}. The four
+     * horizontal connection properties and thin-block base component compute bar
+     * connections against panes, bars, walls, and full-support neighbors.
+     */
+    public static void initIronBars() {
+        BlockTypes.IRON_BARS = AllayBlockType
+                .builder(BlockIronBarsBehaviorImpl.class)
+                .vanillaBlock(BlockId.IRON_BARS)
+                .setProperties(BlockPropertyTypes.MINECRAFT_CONNECTION_EAST, BlockPropertyTypes.MINECRAFT_CONNECTION_NORTH,
+                        BlockPropertyTypes.MINECRAFT_CONNECTION_SOUTH, BlockPropertyTypes.MINECRAFT_CONNECTION_WEST)
+                .setBaseComponentSupplier(BlockThinBaseComponentImpl::new)
+                .build();
+    }
+
+    /**
+     * Registers all wooden and nether brick fences and assigns their
+     * {@code BlockTypes} references. Each fence shares the four horizontal
+     * connection properties and fence base component while separating wooden and
+     * nether brick fence families during connection evaluation.
+     */
+    public static void initFence() {
+        BlockTypes.ACACIA_FENCE = buildFence(BlockId.ACACIA_FENCE);
+        BlockTypes.BAMBOO_FENCE = buildFence(BlockId.BAMBOO_FENCE);
+        BlockTypes.BIRCH_FENCE = buildFence(BlockId.BIRCH_FENCE);
+        BlockTypes.CHERRY_FENCE = buildFence(BlockId.CHERRY_FENCE);
+        BlockTypes.CRIMSON_FENCE = buildFence(BlockId.CRIMSON_FENCE);
+        BlockTypes.DARK_OAK_FENCE = buildFence(BlockId.DARK_OAK_FENCE);
+        BlockTypes.JUNGLE_FENCE = buildFence(BlockId.JUNGLE_FENCE);
+        BlockTypes.MANGROVE_FENCE = buildFence(BlockId.MANGROVE_FENCE);
+        BlockTypes.NETHER_BRICK_FENCE = buildFence(BlockId.NETHER_BRICK_FENCE);
+        BlockTypes.OAK_FENCE = buildFence(BlockId.OAK_FENCE);
+        BlockTypes.PALE_OAK_FENCE = buildFence(BlockId.PALE_OAK_FENCE);
+        BlockTypes.POPLAR_FENCE = buildFence(BlockId.POPLAR_FENCE);
+        BlockTypes.SPRUCE_FENCE = buildFence(BlockId.SPRUCE_FENCE);
+        BlockTypes.WARPED_FENCE = buildFence(BlockId.WARPED_FENCE);
+    }
+
+    /**
+     * Builds and registers a fence variant with the four horizontal connection
+     * properties and shared fence connection behavior.
+     */
+    private static BlockType<BlockBehavior> buildFence(BlockId blockId) {
+        return AllayBlockType
+                .builder()
+                .vanillaBlock(blockId)
+                .setProperties(BlockPropertyTypes.MINECRAFT_CONNECTION_EAST, BlockPropertyTypes.MINECRAFT_CONNECTION_NORTH,
+                        BlockPropertyTypes.MINECRAFT_CONNECTION_SOUTH, BlockPropertyTypes.MINECRAFT_CONNECTION_WEST)
+                .setBaseComponentSupplier(BlockFenceBaseComponentImpl::new)
                 .build();
     }
 

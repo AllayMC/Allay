@@ -149,8 +149,8 @@ public class BlockWallBaseComponentImpl extends BlockBaseComponentImpl {
 
     /**
      * Returns whether the neighboring block accepts a wall connection on this face.
-     * Gates require a perpendicular axis; walls, iron bars, glass panes, or a full
-     * opposing collision face also qualify.
+     * Gates require a perpendicular axis; walls, iron bars, copper bars, glass
+     * panes, or a full opposing collision face also qualify.
      */
     private boolean canConnect(Block current, BlockFace face) {
         var neighbor = current.offsetPos(face);
@@ -162,6 +162,7 @@ public class BlockWallBaseComponentImpl extends BlockBaseComponentImpl {
         var behavior = neighbor.getBehavior();
         return behavior instanceof BlockWallBehavior ||
                behavior instanceof BlockIronBarsBehavior ||
+               behavior instanceof BlockCopperBarsBehavior ||
                behavior instanceof BlockGlassPaneBehavior ||
                neighbor.getBlockStateData().collisionShape().isFull(face.opposite());
     }

@@ -36,6 +36,9 @@ Unless otherwise specified, any version comparison below is the comparison of th
 - 1.26.40+ Persona skin `ProfileHash` values from login payloads are now preserved and forwarded in `SerializedSkin`.
 - 1.26.20+ data-driven UI sessions now set `dataInstanceId` and suffix DataStore property names with `_${formId}` across
   show, update, and serverbound response packets.
+- Fences, glass panes, iron bars, copper bars, and tripwire now compute and refresh their horizontal
+  `minecraft:connection_*` properties on placement and neighbor updates, and walls now connect symmetrically to copper
+  bars.
 
 # 0.15.0 (API 0.30.0) - 2026/12/1
 

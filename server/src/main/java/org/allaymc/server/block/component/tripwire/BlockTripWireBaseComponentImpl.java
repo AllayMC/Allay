@@ -11,7 +11,7 @@ import org.allaymc.api.entity.Entity;
 import org.allaymc.api.item.ItemStack;
 import org.allaymc.api.item.type.ItemTypes;
 import org.allaymc.api.world.Dimension;
-import org.allaymc.server.block.component.BlockBaseComponentImpl;
+import org.allaymc.server.block.component.BlockHorizontalConnectionComponentImpl;
 import org.joml.Vector3ic;
 
 import java.time.Duration;
@@ -20,23 +20,27 @@ import java.util.Set;
 import static org.allaymc.api.block.property.type.BlockPropertyTypes.*;
 
 /**
- * {@code BlockTripWireBaseComponentImpl} tracks entity activation on tripwire segments
- * and requests reevaluation by hooks along their horizontal lines. Entry sets the
- * segment's powered bit regardless of attachment or disarmed state; hook calculation
- * separately decides whether that segment can contribute output to a complete
- * connection.
+ * {@code BlockTripWireBaseComponentImpl} tracks entity activation on tripwire segments,
+ * derives their horizontal {@code minecraft:connection_*} states, and requests
+ * reevaluation by hooks along their horizontal lines. Entry sets the segment's powered
+ * bit regardless of attachment or disarmed state; hook calculation separately decides
+ * whether that segment can contribute output to a complete connection.
  *
  * <p>
- * Powered segments poll entity intersections until no entity remains, then clear their
- * bit and notify hooks again. Break handling marks a segment disarmed when shears are
- * used or powered otherwise before inherited drops run. Hook reevaluation is scheduled
- * rather than performed synchronously, so this component does not guarantee a
- * break-time pulse or silent removal. Searches stop at the first hook or intervening
- * non-wire block and use only facing hooks within forty-one block offsets.
+ * Horizontal connections link each segment to neighboring tripwire segments and to
+ * adjacent tripwire hooks facing back toward the segment, updating on placement,
+ * direct writes, and horizontal neighbor changes through the shared horizontal
+ * connection base component. Powered segments poll entity intersections until no
+ * entity remains, then clear their bit and notify hooks again. Break handling marks a
+ * segment disarmed when shears are used or powered otherwise before inherited drops
+ * run. Hook reevaluation is scheduled rather than performed synchronously, so this
+ * component does not guarantee a break-time pulse or silent removal. Searches stop at
+ * the first hook or intervening non-wire block and use only facing hooks within
+ * forty-one block offsets.
  *
  * @author daoge_cmd
  */
-public class BlockTripWireBaseComponentImpl extends BlockBaseComponentImpl {
+public class BlockTripWireBaseComponentImpl extends BlockHorizontalConnectionComponentImpl {
 
     /**
      * {@code CHECK_INTERVAL} requests entity polling every ten game ticks while a
@@ -52,9 +56,10 @@ public class BlockTripWireBaseComponentImpl extends BlockBaseComponentImpl {
     }
 
     /**
-     * Requests nearby hook reevaluation after inherited placement handling finishes.
-     * The new-state wrapper supplies the segment position, and the helper schedules
-     * hook callbacks rather than calculating their connection states immediately.
+     * Refreshes inherited horizontal connection properties and requests nearby hook
+     * reevaluation after placement finishes. The new-state wrapper supplies the
+     * segment position, and the helper schedules hook callbacks rather than
+     * calculating hook attachment states immediately.
      */
     @Override
     public void afterPlaced(Block oldBlock, BlockState newBlockState, PlayerInteractInfo placementInfo) {
@@ -62,6 +67,25 @@ public class BlockTripWireBaseComponentImpl extends BlockBaseComponentImpl {
 
         Block newBlock = new Block(newBlockState, oldBlock.getPosition());
         updateAdjacentHooks(newBlock);
+    }
+
+    /**
+     * Returns whether this tripwire segment connects toward {@code neighbor} along
+     * horizontal face {@code face}. Adjacent tripwire segments always connect, while
+     * an adjacent tripwire hook connects only when its facing points back toward this
+     * segment.
+     */
+    @Override
+    protected boolean canConnect(Block current, Block neighbor, BlockFace face) {
+        BlockType<?> neighborType = neighbor.getBlockType();
+        if (neighborType == BlockTypes.TRIP_WIRE) {
+            return true;
+        }
+        if (neighborType == BlockTypes.TRIPWIRE_HOOK) {
+            BlockFace hookFacing = BlockFace.fromHorizontalIndex(neighbor.getPropertyValue(DIRECTION_4));
+            return hookFacing == face.opposite();
+        }
+        return false;
     }
 
     /**
