@@ -14,6 +14,8 @@ Unless otherwise specified, any version comparison below is the comparison of th
 
 ### Added
 
+- (API) Added `HashUtils.fnv1_64(byte[])` and `HashUtils.fnv1_64(String)` for Bedrock 64-bit FNV-1 (`HashedString`)
+  identifier hashing.
 - (API) Added `profileHash` to `Skin` (retaining a backward-compatible 20-argument constructor) to carry MCBE 1.26.40+
   Persona skin profile hashes.
 - (API) Added the new 1.26.60 vanilla block, item, and entity types (`BlockTypes.DISC_PRESS`, `BlockTypes.ICE_CRYSTAL`,

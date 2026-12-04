@@ -56,11 +56,24 @@ class PacketEncoderV1001WorldClockTest {
             var initData = assertInstanceOf(InitializeRegistryData.class, initPacket.getData());
             assertEquals(1, initData.clockData().size(), protocol::toString);
             var clock = initData.clockData().getFirst();
+            assertEquals(7194480507151251734L, clock.id(), protocol::toString);
             assertEquals(PacketEncoder_v1001.OVERWORLD_CLOCK_ID, clock.id(), protocol::toString);
             assertEquals(PacketEncoder_v1001.OVERWORLD_CLOCK_NAME, clock.name(), protocol::toString);
             assertEquals(6000, clock.time(), protocol::toString);
             assertTrue(clock.paused(), protocol::toString);
             assertEquals(6, clock.timeMarkers().size(), protocol::toString);
+            assertEquals(
+                    List.of(
+                            2625810911898139949L,
+                            4918950784056990566L,
+                            6827470627776846754L,
+                            -7184653752370368672L,
+                            -4807795260250801598L,
+                            -1781951082890426794L
+                    ),
+                    clock.timeMarkers().stream().map(marker -> marker.id()).toList(),
+                    protocol::toString
+            );
             assertRoundTrip(protocol, initPacket);
 
             var syncPacket = assertInstanceOf(

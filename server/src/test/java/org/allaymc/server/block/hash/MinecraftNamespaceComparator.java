@@ -1,10 +1,9 @@
 package org.allaymc.server.block.hash;
 
 import lombok.extern.slf4j.Slf4j;
+import org.allaymc.api.utils.hash.HashUtils;
 import org.allaymc.testutils.AllayTestExtension;
 import org.junit.jupiter.api.extension.ExtendWith;
-
-import java.nio.charset.StandardCharsets;
 
 /**
  * {@code MinecraftNamespaceComparator} supplies lexical and FNV ordering helpers
@@ -15,19 +14,6 @@ import java.nio.charset.StandardCharsets;
 @ExtendWith(AllayTestExtension.class)
 @Slf4j
 public class MinecraftNamespaceComparator {
-    // FNV1_64_INIT supplies the offset basis and FNV1_PRIME_64 supplies the
-    // multiplier. The hash helper uses multiplication before XOR, implementing
-    // FNV-1 ordering.
-    /**
-     * FNV-1 offset basis, 64-bit.
-     */
-    private static final long FNV1_64_INIT = 0xcbf29ce484222325L;
-    /**
-     * FNV-1 per-byte multiplication factor.
-     */
-    private static final long FNV1_PRIME_64 = 1099511628211L;
-
-
     /**
      * Compares namespaced identifiers by descending path, then descending
      * namespace. Both inputs must contain a colon; the namespace extraction can
@@ -55,24 +41,8 @@ public class MinecraftNamespaceComparator {
      * this helper does not apply a secondary lexical comparison.
      */
     public static int compareFNV(String idA, String idB) {
-        byte[] bytes1 = idA.getBytes(StandardCharsets.UTF_8);
-        byte[] bytes2 = idB.getBytes(StandardCharsets.UTF_8);
-        long hash1 = fnv164(bytes1);
-        long hash2 = fnv164(bytes2);
+        long hash1 = HashUtils.fnv1_64(idA);
+        long hash2 = HashUtils.fnv1_64(idB);
         return Long.compareUnsigned(hash1, hash2);
-    }
-
-    /**
-     * Returns the 64-bit FNV-1 hash of the supplied unsigned byte values.
-     */
-    private static long fnv164(byte[] data) {
-        long hash = FNV1_64_INIT;
-        for (byte datum : data) {
-            hash *= FNV1_PRIME_64;
-            // Treat each UTF-8 byte as unsigned before mixing it into the hash.
-            hash ^= (datum & 0xff);
-        }
-
-        return hash;
     }
 }

@@ -11,17 +11,19 @@ import org.jetbrains.annotations.Range;
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.TreeMap;
 
 /**
- * {@code HashUtils} computes block-state hashes and packs coordinates into keys
- * used by chunk storage. State hashing sorts serialized property names before
- * writing little-endian NBT, making serialized key order independent of input
- * order. The unknown block uses its reserved signed hash instead of that
+ * {@code HashUtils} computes Bedrock FNV hashes and packs coordinates into keys
+ * used by chunk storage. Block-state hashing sorts serialized property names
+ * before writing little-endian NBT, making serialized key order independent of
+ * input order. The unknown block uses its reserved signed hash instead of that
  * serialization. General NBT hashing preserves the supplied tag's
  * representation and does not perform the property normalization used by the
- * block-state helpers.
+ * block-state helpers, while 64-bit FNV-1 helpers compute Bedrock
+ * {@code HashedString} identifiers directly from raw or UTF-8 bytes.
  *
  * <p>
  * Coordinate keys use distinct layouts for their consumers. Chunk X/Z pairs
@@ -50,6 +52,13 @@ public final class HashUtils {
     private static final int FNV1_32_INIT = 0x811c9dc5;
     /** FNV-1a per-byte multiplier. */
     private static final int FNV1_PRIME_32 = 0x01000193;
+
+    // FNV1_64_INIT initializes the 64-bit FNV-1 calculation used by Bedrock
+    // HashedString identifiers, and FNV1_PRIME_64 advances it before each XOR.
+    /** 64-bit FNV-1 initial offset basis. */
+    private static final long FNV1_64_INIT = 0xcbf29ce484222325L;
+    /** 64-bit FNV-1 per-byte multiplier. */
+    private static final long FNV1_PRIME_64 = 0x100000001b3L;
 
     /**
      * Rejects construction because all hashing and packing operations are
@@ -163,6 +172,31 @@ public final class HashUtils {
             hash *= FNV1_PRIME_32;
         }
         return hash;
+    }
+
+    /**
+     * Computes a 64-bit FNV-1 hash from the supplied bytes, matching Bedrock's
+     * {@code HashedString} algorithm. Each step multiplies before XORing the
+     * unsigned byte value, wrapping modulo 2^64, and an empty array returns the
+     * 64-bit initial offset basis unchanged.
+     */
+    public static long fnv1_64(byte[] data) {
+        long hash = FNV1_64_INIT;
+        for (byte datum : data) {
+            // FNV-1 multiplies before XORing the unsigned byte value to match Bedrock HashedString.
+            hash *= FNV1_PRIME_64;
+            hash ^= (datum & 0xff);
+        }
+        return hash;
+    }
+
+    /**
+     * Computes the 64-bit FNV-1 hash of {@code data} encoded as UTF-8 bytes,
+     * matching Bedrock's {@code HashedString} identifier hash. An empty string
+     * returns the 64-bit initial offset basis unchanged.
+     */
+    public static long fnv1_64(String data) {
+        return fnv1_64(data.getBytes(StandardCharsets.UTF_8));
     }
 
     /**

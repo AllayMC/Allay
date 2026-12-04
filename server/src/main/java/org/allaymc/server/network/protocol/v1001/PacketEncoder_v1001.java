@@ -1,5 +1,6 @@
 package org.allaymc.server.network.protocol.v1001;
 
+import org.allaymc.api.utils.hash.HashUtils;
 import org.allaymc.api.world.WorldData;
 import org.allaymc.server.network.protocol.ProtocolData;
 import org.allaymc.server.network.protocol.v975.PacketEncoder_v975;
@@ -28,29 +29,37 @@ import java.util.List;
  * ID.
  */
 public class PacketEncoder_v1001 extends PacketEncoder_v975 {
-    /**
-     * Vanilla Overworld clock identifier and name recognized by 1.26.30+
-     * Bedrock clients when binding {@code SyncWorldClocksPacket} state to the
-     * day-night cycle.
-     */
-    public static final long OVERWORLD_CLOCK_ID = 7194480507151251734L;
+    // OVERWORLD_CLOCK_NAME and OVERWORLD_CLOCK_ID identify the built-in Overworld
+    // world clock recognized by 1.26.30+ Bedrock clients when binding
+    // SyncWorldClocksPacket state to the day-night cycle.
     /** Canonical identifier name for the built-in Overworld world clock. */
     public static final String OVERWORLD_CLOCK_NAME = "minecraft:overworld";
+    /** 64-bit FNV-1 hash of {@link #OVERWORLD_CLOCK_NAME}. */
+    public static final long OVERWORLD_CLOCK_ID = HashUtils.fnv1_64(OVERWORLD_CLOCK_NAME);
 
     /**
      * Vanilla day-cycle time markers registered with the built-in Overworld
-     * clock during initial registry synchronization. Each marker ID matches the
-     * client's vanilla marker identity and repeats every {@code TIME_FULL}
-     * ticks.
+     * clock during initial registry synchronization. Each marker ID is derived
+     * from its canonical name via 64-bit FNV-1 and repeats every
+     * {@code TIME_FULL} ticks.
      */
     static final List<TimeMarkerData> OVERWORLD_TIME_MARKERS = List.of(
-            new TimeMarkerData(2625810911898139949L, "minecraft:sunrise", WorldData.TIME_SUNRISE, WorldData.TIME_FULL),
-            new TimeMarkerData(4918950784056990566L, "minecraft:night", WorldData.TIME_NIGHT, WorldData.TIME_FULL),
-            new TimeMarkerData(6827470627776846754L, "minecraft:noon", WorldData.TIME_NOON, WorldData.TIME_FULL),
-            new TimeMarkerData(-7184653752370368672L, "minecraft:midnight", WorldData.TIME_MIDNIGHT, WorldData.TIME_FULL),
-            new TimeMarkerData(-4807795260250801598L, "minecraft:day", WorldData.TIME_DAY, WorldData.TIME_FULL),
-            new TimeMarkerData(-1781951082890426794L, "minecraft:sunset", WorldData.TIME_SUNSET, WorldData.TIME_FULL)
+            createTimeMarker("minecraft:sunrise", WorldData.TIME_SUNRISE),
+            createTimeMarker("minecraft:night", WorldData.TIME_NIGHT),
+            createTimeMarker("minecraft:noon", WorldData.TIME_NOON),
+            createTimeMarker("minecraft:midnight", WorldData.TIME_MIDNIGHT),
+            createTimeMarker("minecraft:day", WorldData.TIME_DAY),
+            createTimeMarker("minecraft:sunset", WorldData.TIME_SUNSET)
     );
+
+    /**
+     * Creates a repeating daily {@code TimeMarkerData} entry whose marker ID is
+     * the 64-bit FNV-1 hash of {@code name} and whose period is
+     * {@link WorldData#TIME_FULL}.
+     */
+    private static TimeMarkerData createTimeMarker(String name, int time) {
+        return new TimeMarkerData(HashUtils.fnv1_64(name), name, time, WorldData.TIME_FULL);
+    }
 
     /**
      * Creates the v1001 encoder using the supplied protocol data. The parent

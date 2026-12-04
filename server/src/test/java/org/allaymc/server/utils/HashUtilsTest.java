@@ -83,6 +83,24 @@ public class HashUtilsTest {
     }
 
     /**
+     * Computes 64-bit FNV-1 hashes for an empty input and canonical Bedrock
+     * world-clock identifiers. The results must match the FNV-1 offset basis and
+     * vanilla Bedrock {@code HashedString} values.
+     */
+    @Test
+    public void testFnv164() {
+        Assertions.assertEquals(0xcbf29ce484222325L, HashUtils.fnv1_64(new byte[0]));
+        Assertions.assertEquals(0xcbf29ce484222325L, HashUtils.fnv1_64(""));
+        Assertions.assertEquals(7194480507151251734L, HashUtils.fnv1_64("minecraft:overworld"));
+        Assertions.assertEquals(2625810911898139949L, HashUtils.fnv1_64("minecraft:sunrise"));
+        Assertions.assertEquals(4918950784056990566L, HashUtils.fnv1_64("minecraft:night"));
+        Assertions.assertEquals(6827470627776846754L, HashUtils.fnv1_64("minecraft:noon"));
+        Assertions.assertEquals(-7184653752370368672L, HashUtils.fnv1_64("minecraft:midnight"));
+        Assertions.assertEquals(-4807795260250801598L, HashUtils.fnv1_64("minecraft:day"));
+        Assertions.assertEquals(-1781951082890426794L, HashUtils.fnv1_64("minecraft:sunset"));
+    }
+
+    /**
      * Packs positive X and Z coordinates into one long key. The result must
      * match the fixed bit-layout fixture, protecting which coordinate occupies
      * each half.
