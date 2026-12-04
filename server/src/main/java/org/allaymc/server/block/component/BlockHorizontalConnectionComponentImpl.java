@@ -6,9 +6,9 @@ import org.allaymc.api.block.data.BlockTags;
 import org.allaymc.api.block.dto.Block;
 import org.allaymc.api.block.dto.PlayerInteractInfo;
 import org.allaymc.api.block.interfaces.*;
+import org.allaymc.api.block.property.type.BlockPropertyType;
 import org.allaymc.api.block.type.BlockState;
 import org.allaymc.api.block.type.BlockType;
-import org.allaymc.api.block.type.BlockTypes;
 import org.allaymc.api.math.position.Position3i;
 import org.allaymc.api.world.Dimension;
 import org.joml.Vector3ic;
@@ -21,16 +21,18 @@ import static org.allaymc.server.block.BlockPlaceHelper.EWSN_DIRECTION_4_MAPPER;
  * {@code minecraft:connection_*} properties from neighboring blocks on placement,
  * direct world writes, and horizontal neighbor updates. Subclasses supply only
  * their family-specific {@link #canConnect(Block, Block, BlockFace)} rule while
- * sharing placement wiring, derived-state convergence, and vanilla full-face
+ * sharing placement wiring, derived-state convergence, and tag-driven horizontal
  * connection support checks.
  *
  * <p>
  * Connection writes suppress placement callbacks and skip identical states so
  * reciprocal horizontal neighbor notifications settle without reentering placement
- * hooks or looping. Vanilla support evaluation applies explicit exception blocks,
- * stair full-height backs, open trapdoor flush faces, single-slab and connection
- * family exclusions, and full-grid overrides before falling back to opposing
- * collision-face fullness.
+ * hooks or looping. Support evaluation resolves leaves, pumpkins, explicit
+ * non-supporting blocks, cornerable stairs, open trapdoors, connection families,
+ * and full-grid overrides through {@link BlockTags} (with behavior-interface
+ * fallbacks and property-presence guards for compatibility) before checking
+ * opposing collision-face fullness, so custom plugin blocks participate by
+ * declaring the matching tags.
  *
  * @author daoge_cmd
  */
@@ -123,35 +125,38 @@ public abstract class BlockHorizontalConnectionComponentImpl extends BlockBaseCo
     protected abstract boolean canConnect(Block current, Block neighbor, BlockFace face);
 
     /**
-     * Returns whether {@code neighbor}'s {@code neighborFace} provides full vanilla
-     * connection support to an adjacent fence, pane, or bar block.
+     * Returns whether {@code neighbor}'s {@code neighborFace} provides full
+     * horizontal connection support to an adjacent fence, pane, or bar block.
      *
      * <p>
-     * Explicit exception blocks are rejected before checking stair back faces and
-     * open trapdoor flush faces. Single slabs and horizontal connection families
-     * return {@code false} here so family-to-family rules stay isolated in each
-     * subclass. Soul sand, mud, structure void, and border blocks return {@code true}
-     * as vanilla full-grid overrides; remaining blocks fall back to whether their
-     * collision shape fills {@code neighborFace}.
+     * Blocks tagged with {@link BlockTags#LEAVES}, {@link BlockTags#PUMPKIN}, or
+     * {@link BlockTags#NO_HORIZONTAL_CONNECTION_SUPPORT} never provide generic
+     * support. Tagged stairs expose full support only on their full-height back
+     * face, and tagged trapdoors expose full support only when open along their
+     * flush face. Horizontal connection families return {@code false} so
+     * family-to-family rules remain owned by each subclass. Blocks tagged with
+     * {@link BlockTags#FULL_HORIZONTAL_CONNECTION_SUPPORT} always return
+     * {@code true}, and remaining blocks fall back to opposing collision-face
+     * fullness.
      */
     protected static boolean providesFullSupport(Block neighbor, BlockFace neighborFace) {
         var neighborState = neighbor.getBlockState();
         var type = neighborState.getBlockType();
-        if (isConnectionSupportException(neighborState)) {
+        if (type.hasBlockTag(BlockTags.LEAVES) ||
+            type.hasBlockTag(BlockTags.PUMPKIN) ||
+            type.hasBlockTag(BlockTags.NO_HORIZONTAL_CONNECTION_SUPPORT)) {
             return false;
         }
 
-        var behavior = neighborState.getBehavior();
-        if ((behavior instanceof BlockStairsBehavior || behavior instanceof BlockCopperStairsBehavior) &&
-            type.getProperties().get(WEIRDO_DIRECTION.getName()) == WEIRDO_DIRECTION) {
+        if (type.hasBlockTag(BlockTags.CORNERABLE_STAIRS) && hasProperty(type, WEIRDO_DIRECTION)) {
             // Stairs expose full horizontal support only on their full-height back face;
             // corner state and upside-down orientation do not alter that side.
             return EWSN_DIRECTION_4_MAPPER.inverse().get(neighborState.getPropertyValue(WEIRDO_DIRECTION)) == neighborFace;
         }
 
-        if ((behavior instanceof BlockTrapdoorBehavior || behavior instanceof BlockCopperTrapdoorBehavior) &&
-            type.getProperties().get(OPEN_BIT.getName()) == OPEN_BIT &&
-            type.getProperties().get(DIRECTION_4.getName()) == DIRECTION_4) {
+        if (type.hasBlockTag(BlockTags.TRAPDOORS) &&
+            hasProperty(type, OPEN_BIT) &&
+            hasProperty(type, DIRECTION_4)) {
             if (!neighborState.getPropertyValue(OPEN_BIT)) {
                 return false;
             }
@@ -160,29 +165,18 @@ public abstract class BlockHorizontalConnectionComponentImpl extends BlockBaseCo
             return facing != null && facing.opposite() == neighborFace;
         }
 
-        if (behavior instanceof BlockSlabBehavior) {
-            // Double slabs implement BlockDoubleSlabBehavior rather than BlockSlabBehavior
-            // and fall through to the full-face collision check below.
-            return false;
-        }
-
         if (isFence(type) ||
-            behavior instanceof BlockFenceGateBehavior ||
-            behavior instanceof BlockWallBehavior ||
-            behavior instanceof BlockGlassPaneBehavior ||
-            behavior instanceof BlockIronBarsBehavior ||
-            behavior instanceof BlockCopperBarsBehavior) {
+            isFenceGate(neighborState) ||
+            isWall(neighborState) ||
+            isThinBlock(neighborState)) {
             // Connection families govern inter-family links explicitly in canConnect
             // rather than treating another family block as generic solid support.
             return false;
         }
 
-        if (type == BlockTypes.SOUL_SAND ||
-            type == BlockTypes.MUD ||
-            type == BlockTypes.STRUCTURE_VOID ||
-            type == BlockTypes.BORDER_BLOCK) {
-            // Vanilla treats these blocks as full-grid connection supports despite
-            // shortened, tall, or empty collision boxes; fences still exclude borders.
+        if (type.hasBlockTag(BlockTags.FULL_HORIZONTAL_CONNECTION_SUPPORT)) {
+            // Vanilla and custom blocks with this tag accept connections as full
+            // cubes despite shortened, tall, or empty collision boxes.
             return true;
         }
 
@@ -190,82 +184,53 @@ public abstract class BlockHorizontalConnectionComponentImpl extends BlockBaseCo
     }
 
     /**
-     * Returns whether {@code state} belongs to the vanilla set of blocks that never
-     * provide generic horizontal connection support even when their collision shape
-     * covers the neighboring face.
+     * Returns whether {@code type} defines the exact {@code property} instance,
+     * guarding property reads when custom blocks carry a behavior tag without
+     * registering the accompanying vanilla state property.
      */
-    private static boolean isConnectionSupportException(BlockState state) {
-        var type = state.getBlockType();
-        if (type.hasBlockTag(BlockTags.LEAVES)) {
-            return true;
-        }
-
-        var behavior = state.getBehavior();
-        if (behavior instanceof BlockShulkerBoxBehavior ||
-            behavior instanceof BlockCauldronBehavior ||
-            behavior instanceof BlockCopperGolemStatueBehavior) {
-            return true;
-        }
-
-        if (type.getProperties().get(DOOR_HINGE_BIT.getName()) == DOOR_HINGE_BIT) {
-            return true;
-        }
-
-        return type == BlockTypes.BARRIER ||
-               type == BlockTypes.PUMPKIN ||
-               type == BlockTypes.CARVED_PUMPKIN ||
-               type == BlockTypes.LIT_PUMPKIN ||
-               type == BlockTypes.MELON_BLOCK ||
-               type == BlockTypes.HOPPER ||
-               type == BlockTypes.PISTON_ARM_COLLISION ||
-               type == BlockTypes.STICKY_PISTON_ARM_COLLISION ||
-               type == BlockTypes.END_PORTAL ||
-               type == BlockTypes.END_GATEWAY ||
-               type == BlockTypes.DRAGON_EGG ||
-               type == BlockTypes.STRUCTURE_BLOCK ||
-               type == BlockTypes.CAMERA ||
-               type == BlockTypes.CONDUIT ||
-               type == BlockTypes.GRINDSTONE ||
-               type == BlockTypes.POWDER_SNOW ||
-               type == BlockTypes.SCULK_SENSOR ||
-               type == BlockTypes.CALIBRATED_SCULK_SENSOR ||
-               type == BlockTypes.SCULK_SHRIEKER ||
-               type == BlockTypes.CAVE_VINES ||
-               type == BlockTypes.CAVE_VINES_BODY_WITH_BERRIES ||
-               type == BlockTypes.CAVE_VINES_HEAD_WITH_BERRIES ||
-               type == BlockTypes.BIG_DRIPLEAF ||
-               type == BlockTypes.DECORATED_POT ||
-               type == BlockTypes.DRIED_GHAST ||
-               type == BlockTypes.CHORUS_PLANT ||
-               type == BlockTypes.CHORUS_FLOWER;
+    protected static boolean hasProperty(BlockType<?> type, BlockPropertyType<?> property) {
+        return type.getProperties().get(property.getName()) == property;
     }
 
     /**
-     * Returns whether {@code type} is one of the fourteen vanilla wooden or nether
-     * brick fence block types.
+     * Returns whether {@code type} participates in the fence family via
+     * {@link BlockTags#FENCE} or {@link BlockTags#WOODEN_FENCE}.
      */
     protected static boolean isFence(BlockType<?> type) {
-        return type == BlockTypes.ACACIA_FENCE ||
-               type == BlockTypes.BAMBOO_FENCE ||
-               type == BlockTypes.BIRCH_FENCE ||
-               type == BlockTypes.CHERRY_FENCE ||
-               type == BlockTypes.CRIMSON_FENCE ||
-               type == BlockTypes.DARK_OAK_FENCE ||
-               type == BlockTypes.JUNGLE_FENCE ||
-               type == BlockTypes.MANGROVE_FENCE ||
-               type == BlockTypes.NETHER_BRICK_FENCE ||
-               type == BlockTypes.OAK_FENCE ||
-               type == BlockTypes.PALE_OAK_FENCE ||
-               type == BlockTypes.POPLAR_FENCE ||
-               type == BlockTypes.SPRUCE_FENCE ||
-               type == BlockTypes.WARPED_FENCE;
+        return type.hasBlockTag(BlockTags.FENCE) || type.hasBlockTag(BlockTags.WOODEN_FENCE);
     }
 
     /**
-     * Returns whether {@code type} is {@code BlockTypes.NETHER_BRICK_FENCE}, which
-     * connects only to other nether brick fences rather than wooden fences.
+     * Returns whether {@code state} represents a fence gate via
+     * {@link BlockTags#FENCE_GATE} or {@link BlockFenceGateBehavior}.
      */
-    protected static boolean isNetherBrickFence(BlockType<?> type) {
-        return type == BlockTypes.NETHER_BRICK_FENCE;
+    protected static boolean isFenceGate(BlockState state) {
+        return state.getBlockType().hasBlockTag(BlockTags.FENCE_GATE) ||
+               state.getBehavior() instanceof BlockFenceGateBehavior;
+    }
+
+    /**
+     * Returns whether {@code state} represents a wall via {@link BlockTags#WALL}
+     * or {@link BlockWallBehavior}.
+     */
+    protected static boolean isWall(BlockState state) {
+        return state.getBlockType().hasBlockTag(BlockTags.WALL) ||
+               state.getBehavior() instanceof BlockWallBehavior;
+    }
+
+    /**
+     * Returns whether {@code state} represents a thin connectable block (glass
+     * pane or bars) via {@link BlockTags#GLASS_PANE}, {@link BlockTags#BARS}, or
+     * the corresponding vanilla behavior interfaces.
+     */
+    protected static boolean isThinBlock(BlockState state) {
+        var type = state.getBlockType();
+        if (type.hasBlockTag(BlockTags.GLASS_PANE) || type.hasBlockTag(BlockTags.BARS)) {
+            return true;
+        }
+        var behavior = state.getBehavior();
+        return behavior instanceof BlockGlassPaneBehavior ||
+               behavior instanceof BlockIronBarsBehavior ||
+               behavior instanceof BlockCopperBarsBehavior;
     }
 }

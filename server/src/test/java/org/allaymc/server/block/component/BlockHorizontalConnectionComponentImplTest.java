@@ -1,13 +1,20 @@
 package org.allaymc.server.block.component;
 
+import org.allaymc.api.block.BlockBehavior;
 import org.allaymc.api.block.data.BlockFace;
+import org.allaymc.api.block.data.BlockStateData;
+import org.allaymc.api.block.data.BlockTag;
+import org.allaymc.api.block.data.BlockTags;
 import org.allaymc.api.block.dto.Block;
 import org.allaymc.api.block.dto.PlayerInteractInfo;
 import org.allaymc.api.block.property.enums.MinecraftCardinalDirection;
 import org.allaymc.api.block.property.enums.WallConnectionType;
+import org.allaymc.api.block.property.type.BlockPropertyType;
 import org.allaymc.api.block.type.BlockState;
+import org.allaymc.api.block.type.BlockType;
 import org.allaymc.api.block.type.BlockTypes;
 import org.allaymc.api.math.position.Position3i;
+import org.allaymc.api.math.voxelshape.VoxelShape;
 import org.allaymc.api.world.Dimension;
 import org.allaymc.server.block.BlockPlaceHelper;
 import org.allaymc.server.world.manager.AllayBlockUpdateManager;
@@ -20,6 +27,7 @@ import org.junit.jupiter.api.extension.ExtendWith;
 
 import java.util.HashMap;
 import java.util.Map;
+import java.util.Set;
 
 import static org.allaymc.api.block.property.type.BlockPropertyTypes.*;
 import static org.junit.jupiter.api.Assertions.*;
@@ -315,6 +323,158 @@ class BlockHorizontalConnectionComponentImplTest {
         dimension.setBlockState(BlockFace.NORTH.offsetPos(ORIGIN), BlockTypes.AIR.getDefaultState());
         drainUpdates();
         assertFalse(stateAt(ORIGIN).getPropertyValue(MINECRAFT_CONNECTION_NORTH));
+    }
+
+    /**
+     * Places vanilla fences, glass panes, and walls next to synthetic plugin
+     * custom blocks that use default {@link BlockBehavior} and declare behavior
+     * solely through {@link BlockTags}. Custom wooden fences, isolated custom
+     * fence groups, custom gates, custom panes/bars/walls, custom stairs and
+     * trapdoors, and custom support-override or exception blocks must all
+     * interoperate symmetrically without requiring internal behavior interfaces.
+     */
+    @Test
+    void supportsPluginCustomBlocksViaBlockTagsWithoutInternalBehaviorInterfaces() {
+        var customWoodenFence = mockCustomBlock(
+                Set.of(BlockTags.FENCE, BlockTags.WOODEN_FENCE),
+                Map.of(),
+                VoxelShape.EMPTY
+        );
+        var marbleFenceTag = new BlockTag("test:marble_fence");
+        var customMarbleFence = mockCustomBlock(
+                Set.of(BlockTags.FENCE, marbleFenceTag),
+                Map.of(),
+                VoxelShape.EMPTY
+        );
+        var customPerpendicularGate = mockCustomBlock(
+                Set.of(BlockTags.FENCE_GATE),
+                Map.of(MINECRAFT_CARDINAL_DIRECTION, MinecraftCardinalDirection.NORTH),
+                VoxelShape.EMPTY
+        );
+        // Custom gate missing MINECRAFT_CARDINAL_DIRECTION must safely evaluate as non-connecting.
+        var malformedGate = mockCustomBlock(
+                Set.of(BlockTags.FENCE_GATE),
+                Map.of(),
+                VoxelShape.EMPTY
+        );
+
+        blocks.put(BlockFace.NORTH.offsetPos(ORIGIN), customWoodenFence);
+        blocks.put(BlockFace.SOUTH.offsetPos(ORIGIN), customMarbleFence);
+        blocks.put(BlockFace.EAST.offsetPos(ORIGIN), customPerpendicularGate);
+        blocks.put(BlockFace.WEST.offsetPos(ORIGIN), malformedGate);
+
+        var oakFence = BlockTypes.OAK_FENCE.getDefaultState();
+        assertTrue(oakFence.getBehavior().place(dimension, oakFence, ORIGIN, null));
+        var placedOakFence = stateAt(ORIGIN);
+        assertTrue(placedOakFence.getPropertyValue(MINECRAFT_CONNECTION_NORTH));
+        assertFalse(placedOakFence.getPropertyValue(MINECRAFT_CONNECTION_SOUTH));
+        assertTrue(placedOakFence.getPropertyValue(MINECRAFT_CONNECTION_EAST));
+        assertFalse(placedOakFence.getPropertyValue(MINECRAFT_CONNECTION_WEST));
+
+        // Nether brick fence must also refuse the isolated marble fence group symmetrically.
+        var netherFence = BlockTypes.NETHER_BRICK_FENCE.getDefaultState();
+        assertTrue(netherFence.getBehavior().place(dimension, netherFence, ORIGIN, null));
+        assertFalse(stateAt(ORIGIN).getPropertyValue(MINECRAFT_CONNECTION_SOUTH));
+
+        // Custom isolated fence component connects to its own group tag and refuses vanilla fences.
+        var marbleComponent = new BlockFenceBaseComponentImpl(customMarbleFence.getBlockType(), marbleFenceTag);
+        var marbleBlock = new Block(customMarbleFence, new Position3i(ORIGIN, dimension));
+        assertTrue(marbleComponent.canConnect(marbleBlock, new Block(customMarbleFence, new Position3i(BlockFace.NORTH.offsetPos(ORIGIN), dimension)), BlockFace.NORTH));
+        assertFalse(marbleComponent.canConnect(marbleBlock, new Block(BlockTypes.OAK_FENCE.getDefaultState(), new Position3i(BlockFace.NORTH.offsetPos(ORIGIN), dimension)), BlockFace.NORTH));
+        assertFalse(marbleComponent.canConnect(marbleBlock, new Block(BlockTypes.NETHER_BRICK_FENCE.getDefaultState(), new Position3i(BlockFace.NORTH.offsetPos(ORIGIN), dimension)), BlockFace.NORTH));
+
+        // Custom glass pane, bars, wall, full-support override, and no-support exception blocks.
+        blocks.clear();
+        var customPane = mockCustomBlock(Set.of(BlockTags.GLASS_PANE), Map.of(), VoxelShape.EMPTY);
+        var customBars = mockCustomBlock(Set.of(BlockTags.BARS), Map.of(), VoxelShape.EMPTY);
+        var customWall = mockCustomBlock(Set.of(BlockTags.WALL), Map.of(), VoxelShape.EMPTY);
+        var customNoSupportCube = mockCustomBlock(
+                Set.of(BlockTags.NO_HORIZONTAL_CONNECTION_SUPPORT),
+                Map.of(),
+                BlockTypes.STONE.getDefaultState().getBlockStateData().collisionShape()
+        );
+        var customFullSupportEmpty = mockCustomBlock(
+                Set.of(BlockTags.FULL_HORIZONTAL_CONNECTION_SUPPORT),
+                Map.of(),
+                VoxelShape.EMPTY
+        );
+
+        blocks.put(BlockFace.NORTH.offsetPos(ORIGIN), customPane);
+        blocks.put(BlockFace.EAST.offsetPos(ORIGIN), customBars);
+        blocks.put(BlockFace.SOUTH.offsetPos(ORIGIN), customWall);
+        blocks.put(BlockFace.WEST.offsetPos(ORIGIN), customNoSupportCube);
+
+        var vanillaPane = BlockTypes.GLASS_PANE.getDefaultState();
+        assertTrue(vanillaPane.getBehavior().place(dimension, vanillaPane, ORIGIN, null));
+        var placedPane = stateAt(ORIGIN);
+        assertTrue(placedPane.getPropertyValue(MINECRAFT_CONNECTION_NORTH));
+        assertTrue(placedPane.getPropertyValue(MINECRAFT_CONNECTION_EAST));
+        assertTrue(placedPane.getPropertyValue(MINECRAFT_CONNECTION_SOUTH));
+        assertFalse(placedPane.getPropertyValue(MINECRAFT_CONNECTION_WEST));
+
+        // Vanilla wall connects to custom bars, custom full-support override, and rejects custom exception cube.
+        blocks.clear();
+        blocks.put(BlockFace.NORTH.offsetPos(ORIGIN), customBars);
+        blocks.put(BlockFace.EAST.offsetPos(ORIGIN), customFullSupportEmpty);
+        blocks.put(BlockFace.WEST.offsetPos(ORIGIN), customNoSupportCube);
+        var vanillaWall = BlockTypes.COBBLESTONE_WALL.getDefaultState();
+        assertTrue(vanillaWall.getBehavior().place(dimension, vanillaWall, ORIGIN, null));
+        var placedWall = stateAt(ORIGIN);
+        assertEquals(WallConnectionType.SHORT, placedWall.getPropertyValue(WALL_CONNECTION_TYPE_NORTH));
+        assertEquals(WallConnectionType.SHORT, placedWall.getPropertyValue(WALL_CONNECTION_TYPE_EAST));
+        assertEquals(WallConnectionType.NONE, placedWall.getPropertyValue(WALL_CONNECTION_TYPE_WEST));
+
+        // Custom stair and open trapdoor using only tags + properties provide directional support.
+        blocks.clear();
+        blocks.put(BlockFace.WEST.offsetPos(ORIGIN), mockCustomBlock(
+                Set.of(BlockTags.CORNERABLE_STAIRS),
+                Map.of(WEIRDO_DIRECTION, BlockPlaceHelper.EWSN_DIRECTION_4_MAPPER.get(BlockFace.EAST)),
+                VoxelShape.EMPTY
+        ));
+        blocks.put(BlockFace.NORTH.offsetPos(ORIGIN), mockCustomBlock(
+                Set.of(BlockTags.TRAPDOORS),
+                Map.of(
+                        DIRECTION_4, BlockPlaceHelper.EWSN_DIRECTION_4_MAPPER.get(BlockFace.NORTH),
+                        OPEN_BIT, true
+                ),
+                VoxelShape.EMPTY
+        ));
+        assertTrue(oakFence.getBehavior().place(dimension, oakFence, ORIGIN, null));
+        assertTrue(stateAt(ORIGIN).getPropertyValue(MINECRAFT_CONNECTION_WEST));
+        assertTrue(stateAt(ORIGIN).getPropertyValue(MINECRAFT_CONNECTION_NORTH));
+    }
+
+    /**
+     * Builds a mocked custom {@link BlockState} backed by a plain
+     * {@link BlockBehavior}, the supplied {@link BlockTag} set, property map, and
+     * collision shape, modeling plugin blocks registered without internal vanilla
+     * behavior interfaces.
+     */
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    private static BlockState mockCustomBlock(
+            Set<BlockTag> tags,
+            Map<BlockPropertyType<?>, Object> propertyValues,
+            VoxelShape collisionShape
+    ) {
+        BlockType<BlockBehavior> type = mock(BlockType.class);
+        BlockBehavior behavior = mock(BlockBehavior.class);
+        BlockState state = mock(BlockState.class);
+        BlockStateData stateData = mock(BlockStateData.class);
+
+        Map<String, BlockPropertyType<?>> propertyMap = new HashMap<>();
+        for (var property : propertyValues.keySet()) {
+            propertyMap.put(property.getName(), property);
+        }
+
+        when(type.getBlockTags()).thenReturn(tags);
+        when(type.hasBlockTag(any(BlockTag.class))).thenAnswer(inv -> tags.contains(inv.getArgument(0)));
+        when(type.getProperties()).thenReturn(propertyMap);
+        when(state.getBlockType()).thenReturn((BlockType) type);
+        when(state.getBehavior()).thenReturn(behavior);
+        when(state.getBlockStateData()).thenReturn(stateData);
+        when(stateData.collisionShape()).thenReturn(collisionShape);
+        when(state.getPropertyValue(any(BlockPropertyType.class))).thenAnswer(inv -> propertyValues.get(inv.getArgument(0)));
+        return state;
     }
 
     /**

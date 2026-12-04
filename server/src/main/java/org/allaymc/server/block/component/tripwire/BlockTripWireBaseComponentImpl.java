@@ -81,7 +81,7 @@ public class BlockTripWireBaseComponentImpl extends BlockHorizontalConnectionCom
         if (neighborType == BlockTypes.TRIP_WIRE) {
             return true;
         }
-        if (neighborType == BlockTypes.TRIPWIRE_HOOK) {
+        if (neighborType == BlockTypes.TRIPWIRE_HOOK && hasProperty(neighborType, DIRECTION_4)) {
             BlockFace hookFacing = BlockFace.fromHorizontalIndex(neighbor.getPropertyValue(DIRECTION_4));
             return hookFacing == face.opposite();
         }

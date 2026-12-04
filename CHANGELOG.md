@@ -14,6 +14,9 @@ Unless otherwise specified, any version comparison below is the comparison of th
 
 ### Added
 
+- (API) Added horizontal connection block tags (`BlockTags.FENCE`, `WOODEN_FENCE`, `FENCE_GATE`, `WALL`, `GLASS_PANE`,
+  `BARS`, `NO_HORIZONTAL_CONNECTION_SUPPORT`, `FULL_HORIZONTAL_CONNECTION_SUPPORT`) so custom blocks can participate in
+  fence, pane, bar, and wall connections via tags.
 - (API) Added `HashUtils.fnv1_64(byte[])` and `HashUtils.fnv1_64(String)` for Bedrock 64-bit FNV-1 (`HashedString`)
   identifier hashing.
 - (API) Added `profileHash` to `Skin` (retaining a backward-compatible 20-argument constructor) to carry MCBE 1.26.40+

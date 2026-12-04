@@ -113,7 +113,8 @@ public class BlockWallBaseComponentImpl extends BlockBaseComponentImpl {
         var property = getWallConnectionProperty(face);
 
         boolean shouldBeTall;
-        if (above.getBehavior() instanceof BlockWallBehavior) {
+        if (BlockHorizontalConnectionComponentImpl.isWall(above) &&
+            BlockHorizontalConnectionComponentImpl.hasProperty(above.getBlockType(), property)) {
             shouldBeTall = above.getPropertyValue(property) != WallConnectionType.NONE;
         } else {
             var shape = above.getBlockStateData().collisionShape();
@@ -149,22 +150,21 @@ public class BlockWallBaseComponentImpl extends BlockBaseComponentImpl {
 
     /**
      * Returns whether the neighboring block accepts a wall connection on this face.
-     * Gates require a perpendicular axis; walls, iron bars, copper bars, glass
-     * panes, or a full opposing collision face also qualify.
+     * Tagged fence gates require a perpendicular axis; tagged walls, bars, glass
+     * panes, or neighbors providing full horizontal connection support also qualify.
      */
     private boolean canConnect(Block current, BlockFace face) {
         var neighbor = current.offsetPos(face);
-        if (neighbor.getBehavior() instanceof BlockFenceGateBehavior) {
-            var direction = neighbor.getPropertyValue(BlockPropertyTypes.MINECRAFT_CARDINAL_DIRECTION);
+        var neighborState = neighbor.getBlockState();
+        if (BlockHorizontalConnectionComponentImpl.isFenceGate(neighborState) &&
+            BlockHorizontalConnectionComponentImpl.hasProperty(neighborState.getBlockType(), BlockPropertyTypes.MINECRAFT_CARDINAL_DIRECTION)) {
+            var direction = neighborState.getPropertyValue(BlockPropertyTypes.MINECRAFT_CARDINAL_DIRECTION);
             return BlockFace.from(direction).getAxis() != face.getAxis();
         }
 
-        var behavior = neighbor.getBehavior();
-        return behavior instanceof BlockWallBehavior ||
-               behavior instanceof BlockIronBarsBehavior ||
-               behavior instanceof BlockCopperBarsBehavior ||
-               behavior instanceof BlockGlassPaneBehavior ||
-               neighbor.getBlockStateData().collisionShape().isFull(face.opposite());
+        return BlockHorizontalConnectionComponentImpl.isWall(neighborState) ||
+               BlockHorizontalConnectionComponentImpl.isThinBlock(neighborState) ||
+               BlockHorizontalConnectionComponentImpl.providesFullSupport(neighbor, face.opposite());
     }
 
     /**
@@ -191,7 +191,8 @@ public class BlockWallBaseComponentImpl extends BlockBaseComponentImpl {
             shouldBePost = above.getPropertyValue(BlockPropertyTypes.TORCH_FACING_DIRECTION) == TorchFacingDirection.TOP;
         }
 
-        if (aboveBehavior instanceof BlockWallBehavior) {
+        if (BlockHorizontalConnectionComponentImpl.isWall(above) &&
+            BlockHorizontalConnectionComponentImpl.hasProperty(aboveType, BlockPropertyTypes.WALL_POST_BIT)) {
             shouldBePost = above.getPropertyValue(BlockPropertyTypes.WALL_POST_BIT);
         }
 

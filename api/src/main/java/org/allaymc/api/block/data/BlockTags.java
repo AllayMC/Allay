@@ -122,6 +122,22 @@ public interface BlockTags {
 
     BlockTag LEAVES = create("minecraft:leaves");
 
+    BlockTag FENCE = create("minecraft:fence");
+
+    BlockTag WOODEN_FENCE = create("minecraft:wooden_fence");
+
+    BlockTag FENCE_GATE = create("minecraft:fence_gate");
+
+    BlockTag WALL = create("minecraft:wall");
+
+    BlockTag GLASS_PANE = create("minecraft:glass_pane");
+
+    BlockTag BARS = create("minecraft:bars");
+
+    BlockTag NO_HORIZONTAL_CONNECTION_SUPPORT = create("minecraft:no_horizontal_connection_support");
+
+    BlockTag FULL_HORIZONTAL_CONNECTION_SUPPORT = create("minecraft:full_horizontal_connection_support");
+
     static BlockTag create(String name) {
         var tag = new BlockTag(name);
         NAME_TO_TAG.put(name, tag);
