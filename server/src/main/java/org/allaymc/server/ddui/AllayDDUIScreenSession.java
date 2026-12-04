@@ -139,7 +139,12 @@ public final class AllayDDUIScreenSession implements DDUIScreenSession {
         this.formId = formId;
         this.screen = screen;
         this.screenId = resolveScreenId(screen);
-        this.propertyName = resolvePropertyName(screen);
+        String basePropertyName = resolvePropertyName(screen);
+        // Resolve the protocol-specific wire property name once so initial change,
+        // live updates, and inbound ServerboundDataStorePacket matching stay aligned.
+        this.propertyName = viewer != null && viewer.getProtocol() != null
+                ? viewer.getProtocol().getEncoder().resolveDataStoreProperty(basePropertyName, formId)
+                : basePropertyName;
         compile();
     }
 

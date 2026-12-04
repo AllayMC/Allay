@@ -1303,6 +1303,18 @@ public abstract class PacketEncoder {
     }
 
     /**
+     * Resolves the wire data-store property name for a DDUI screen instance.
+     * Pre-v975 encoders return {@code propertyName} unchanged, while v975 and
+     * newer encoders append {@code "_" + formId} to scope each screen instance's
+     * data store to its {@code dataInstanceId}.
+     *
+     * @throws NullPointerException if {@code propertyName} is {@code null}
+     */
+    public String resolveDataStoreProperty(String propertyName, int formId) {
+        return Objects.requireNonNull(propertyName, "propertyName");
+    }
+
+    /**
      * Encodes replacement of a data store property with a snapshot of
      * {@code value}.
      *
