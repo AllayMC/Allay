@@ -31,7 +31,9 @@ import org.allaymc.server.network.protocol.v860.PacketEncoder_v860_NetEase;
 import org.allaymc.server.network.protocol.v860.Protocol_v860;
 import org.allaymc.server.network.protocol.v860.Protocol_v860_NetEase;
 import org.allaymc.server.network.protocol.v898.PacketEncoder_v898;
+import org.allaymc.server.network.protocol.v898.PacketEncoder_v898_NetEase;
 import org.allaymc.server.network.protocol.v898.Protocol_v898;
+import org.allaymc.server.network.protocol.v898.Protocol_v898_NetEase;
 import org.allaymc.server.network.protocol.v924.PacketEncoder_v924;
 import org.allaymc.server.network.protocol.v924.Protocol_v924;
 import org.allaymc.server.network.protocol.v944.PacketEncoder_v944;
@@ -39,6 +41,7 @@ import org.allaymc.server.network.protocol.v944.Protocol_v944;
 import org.allaymc.server.network.protocol.v975.PacketEncoder_v975;
 import org.allaymc.server.network.protocol.v975.Protocol_v975;
 import org.cloudburstmc.protocol.bedrock.codec.v860_netease.Bedrock_v860_NetEase;
+import org.cloudburstmc.protocol.bedrock.codec.v898_netease.Bedrock_v898_NetEase;
 import org.junit.jupiter.api.Test;
 
 import java.lang.reflect.Modifier;
@@ -130,6 +133,8 @@ class ProtocolInheritanceTest {
         assertEquals(PacketEncoder_v819.class, PacketEncoder_v819_NetEase.class.getSuperclass());
         assertEquals(Protocol_v860.class, Protocol_v860_NetEase.class.getSuperclass());
         assertEquals(PacketEncoder_v860.class, PacketEncoder_v860_NetEase.class.getSuperclass());
+        assertEquals(Protocol_v898.class, Protocol_v898_NetEase.class.getSuperclass());
+        assertEquals(PacketEncoder_v898.class, PacketEncoder_v898_NetEase.class.getSuperclass());
     }
 
     /**
@@ -168,6 +173,7 @@ class ProtocolInheritanceTest {
         var netEaseV766 = new Protocol_v766_NetEase();
         var netEaseV819 = new Protocol_v819_NetEase();
         var netEaseV860 = new Protocol_v860_NetEase();
+        var netEaseV898 = new Protocol_v898_NetEase();
         assertEquals(ClientVariant.NETEASE, netEaseV766.getVariant());
         assertEquals(766, netEaseV766.getProtocolVersion());
         assertEquals(ClientVariant.NETEASE, netEaseV819.getVariant());
@@ -175,6 +181,9 @@ class ProtocolInheritanceTest {
         assertEquals(ClientVariant.NETEASE, netEaseV860.getVariant());
         assertEquals(860, netEaseV860.getProtocolVersion());
         assertSame(Bedrock_v860_NetEase.CODEC, netEaseV860.getCodec());
+        assertEquals(ClientVariant.NETEASE, netEaseV898.getVariant());
+        assertEquals(898, netEaseV898.getProtocolVersion());
+        assertSame(Bedrock_v898_NetEase.CODEC, netEaseV898.getCodec());
     }
 
     /**

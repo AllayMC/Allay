@@ -27,6 +27,7 @@ Unless otherwise specified, any version comparison below is the comparison of th
   (`BlockPropertyTypes.MINECRAFT_CONNECTION_UP`, `BlockPropertyTypes.MINECRAFT_CONNECTION_DOWN`), and redstone wire
   side-connection properties (`BlockPropertyTypes.REDSTONE_NORTH`, `REDSTONE_SOUTH`, `REDSTONE_EAST`, `REDSTONE_WEST`
   using `RedstoneSide`).
+- Added support for NetEase protocol v898 (Minecraft 1.21.130).
 - Updated the vanilla feature baseline to MCBE 1.26.60.
 
 ### Fixed

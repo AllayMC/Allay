@@ -447,6 +447,31 @@ class PacketEncoderCompatibilityTest {
     }
 
     /**
+     * Creates chest-open and text packets through the NetEase v898 encoder. The
+     * container packet must keep the default NetEase flags, and both raw and
+     * authored chat text packets must encode cleanly through the v898 NetEase
+     * codec.
+     */
+    @Test
+    void netEaseV898PacketsUseTargetCodec() {
+        var protocol = protocol(ClientVariant.NETEASE, 898);
+        var containerOpen = protocol.getEncoder().encodeContainerOpen(
+                new BaseContainer(ContainerTypes.CHEST),
+                (byte) 7,
+                new org.joml.Vector3i(1, 65, 2)
+        );
+        var rawText = protocol.getEncoder().encodeText("", "hello", TextPacket.Type.RAW);
+        var chat = protocol.getEncoder().encodeText("", "hello", TextPacket.Type.CHAT);
+        chat.setSourceName("Steve");
+
+        assertFalse(containerOpen.isIgnoreBlock());
+        assertFalse(containerOpen.isClosedDropItem());
+        assertPacketEncodes(protocol, containerOpen);
+        assertPacketEncodes(protocol, rawText);
+        assertPacketEncodes(protocol, chat);
+    }
+
+    /**
      * Encodes the same uncached void chunk twice for each selected version.
      * Mutating one packet buffer must preserve the other buffer, and both
      * packets must remain accepted by the target codec.
@@ -772,7 +797,8 @@ class PacketEncoderCompatibilityTest {
         for (var protocol : List.of(
                 protocol(ClientVariant.NETEASE, 766),
                 protocol(ClientVariant.NETEASE, 819),
-                protocol(ClientVariant.NETEASE, 860)
+                protocol(ClientVariant.NETEASE, 860),
+                protocol(ClientVariant.NETEASE, 898)
         )) {
             var first = protocol.getEncoder().encodeSkinConfirmation(player, skin).iterator().next();
             var second = protocol.getEncoder().encodeSkinConfirmation(player, skin).iterator().next();
