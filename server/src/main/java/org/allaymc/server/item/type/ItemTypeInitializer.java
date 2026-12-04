@@ -340,8 +340,9 @@ public final class ItemTypeInitializer {
 
     /**
      * Registers spawn-egg catalog entries with their configured entity identities.
-     * Each egg keeps its own vanilla item identifier, and {@code buildSpawnEgg}
-     * binds the entity mapping without resolving an entity type during registration.
+     * Each egg keeps its own vanilla item identifier; {@code buildSpawnEgg} binds
+     * an entity mapping without resolving it during registration, while
+     * {@code buildUnboundSpawnEgg} supplies {@code null} for generic or unmapped eggs.
      */
     public static void initSpawnEgg() {
         ItemTypes.AGENT_SPAWN_EGG = buildSpawnEgg(ItemId.AGENT_SPAWN_EGG, EntityId.AGENT);
@@ -373,6 +374,7 @@ public final class ItemTypeInitializer {
         ItemTypes.EVOKER_SPAWN_EGG = buildSpawnEgg(ItemId.EVOKER_SPAWN_EGG, EntityId.EVOCATION_ILLAGER);
         ItemTypes.FOX_SPAWN_EGG = buildSpawnEgg(ItemId.FOX_SPAWN_EGG, EntityId.FOX);
         ItemTypes.FROG_SPAWN_EGG = buildSpawnEgg(ItemId.FROG_SPAWN_EGG, EntityId.FROG);
+        ItemTypes.FROSTBITE_SPAWN_EGG = buildUnboundSpawnEgg(ItemId.FROSTBITE_SPAWN_EGG);
         ItemTypes.GHAST_SPAWN_EGG = buildSpawnEgg(ItemId.GHAST_SPAWN_EGG, EntityId.GHAST);
         ItemTypes.GLOW_SQUID_SPAWN_EGG = buildSpawnEgg(ItemId.GLOW_SQUID_SPAWN_EGG, EntityId.GLOW_SQUID);
         ItemTypes.GOAT_SPAWN_EGG = buildSpawnEgg(ItemId.GOAT_SPAWN_EGG, EntityId.GOAT);
@@ -434,9 +436,18 @@ public final class ItemTypeInitializer {
         ItemTypes.ZOMBIE_PIGMAN_SPAWN_EGG = buildSpawnEgg(ItemId.ZOMBIE_PIGMAN_SPAWN_EGG, EntityId.ZOMBIE_PIGMAN);
         ItemTypes.ZOMBIE_SPAWN_EGG = buildSpawnEgg(ItemId.ZOMBIE_SPAWN_EGG, EntityId.ZOMBIE);
         ItemTypes.ZOMBIE_VILLAGER_SPAWN_EGG = buildSpawnEgg(ItemId.ZOMBIE_VILLAGER_SPAWN_EGG, EntityId.ZOMBIE_VILLAGER);
-        ItemTypes.SPAWN_EGG = AllayItemType
+        ItemTypes.SPAWN_EGG = buildUnboundSpawnEgg(ItemId.SPAWN_EGG);
+    }
+
+    /**
+     * Builds and registers a spawn-egg item type whose entity supplier always
+     * resolves to {@code null}. This covers generic or unreleased entity eggs
+     * whose stack type still requires {@code ItemSpawnEggBaseComponentImpl}.
+     */
+    private static ItemType<ItemSpawnEggStack> buildUnboundSpawnEgg(ItemId itemId) {
+        return AllayItemType
                 .builder(ItemSpawnEggStackImpl.class)
-                .vanillaItem(ItemId.SPAWN_EGG)
+                .vanillaItem(itemId)
                 .addComponent(
                         initInfo -> new ItemSpawnEggBaseComponentImpl(initInfo, () -> null),
                         ItemSpawnEggBaseComponentImpl.class

@@ -5,13 +5,12 @@ import org.allaymc.api.utils.SemVersion;
 import org.allaymc.server.network.protocol.ClientVariant;
 import org.allaymc.server.network.protocol.ProtocolRegistry;
 import org.allaymc.updater.block.BlockStateUpdater;
-import org.allaymc.updater.block.BlockStateUpdater_1_26_50;
+import org.allaymc.updater.block.BlockStateUpdater_1_26_60;
 import org.allaymc.updater.item.ItemStateUpdater;
-import org.allaymc.updater.item.ItemStateUpdater_1_26_50;
+import org.allaymc.updater.item.ItemStateUpdater_1_26_60;
 import org.cloudburstmc.protocol.bedrock.codec.BedrockCodec;
 import org.cloudburstmc.protocol.bedrock.codec.v2225.Bedrock_v2225;
 import org.cloudburstmc.protocol.bedrock.codec.v818.Bedrock_v818;
-import org.cloudburstmc.protocol.bedrock.codec.v2193.Bedrock_v2193;
 
 /**
  * {@code ProtocolInfo} exposes the feature baseline, state-format versions, and
@@ -29,26 +28,26 @@ public final class ProtocolInfo {
      * {@code FEATURE_VERSION} supplies the game version used as the server's
      * vanilla feature baseline, independently of supported client codec bounds.
      */
-    public static final BedrockCodec FEATURE_VERSION = Bedrock_v2193.CODEC;
+    public static final BedrockCodec FEATURE_VERSION = Bedrock_v2225.CODEC;
 
     /**
      * {@code BLOCK_STATE_VERSION} identifies the block-state schema serialized by
      * Allay. The value advances when stored properties change so older states enter
      * the selected updater before registry lookup, independently of client codecs.
      */
-    public static final SemVersion BLOCK_STATE_VERSION = new SemVersion(1, 26, 50, 0, 0);
+    public static final SemVersion BLOCK_STATE_VERSION = new SemVersion(1, 26, 60, 0, 0);
 
     /**
      * {@code BLOCK_STATE_UPDATER} converts stored block-state data through the
      * selected updater's supported migrations before the server consumes it.
      */
-    public static final BlockStateUpdater BLOCK_STATE_UPDATER = BlockStateUpdater_1_26_50.INSTANCE;
+    public static final BlockStateUpdater BLOCK_STATE_UPDATER = BlockStateUpdater_1_26_60.INSTANCE;
 
     /**
      * {@code ITEM_STATE_UPDATER} converts stored item data through the selected
      * updater's supported migrations before server item deserialization consumes it.
      */
-    public static final ItemStateUpdater ITEM_STATE_UPDATER = ItemStateUpdater_1_26_50.INSTANCE;
+    public static final ItemStateUpdater ITEM_STATE_UPDATER = ItemStateUpdater_1_26_60.INSTANCE;
 
     /**
      * {@code BLOCK_STATE_VERSION_NUM} packs {@code BLOCK_STATE_VERSION} into the
@@ -61,7 +60,7 @@ public final class ProtocolInfo {
 
     /**
      * Returns the latest international codec from the installed registry.
-     * Before default registry installation, the built-in {@code Bedrock_v2193}
+     * Before default registry installation, the built-in {@code Bedrock_v2225}
      * codec supplies a bootstrap result for advertisement and version queries.
      * The installed registry determines all subsequent results.
      *

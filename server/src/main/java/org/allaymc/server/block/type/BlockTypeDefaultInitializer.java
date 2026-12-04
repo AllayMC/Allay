@@ -1568,6 +1568,7 @@ public final class BlockTypeDefaultInitializer {
             BlockTypes.CHORUS_PLANT = AllayBlockType
                             .builder()
                             .vanillaBlock(BlockId.CHORUS_PLANT)
+                            .setProperties(BlockPropertyTypes.MINECRAFT_CONNECTION_DOWN, BlockPropertyTypes.MINECRAFT_CONNECTION_EAST, BlockPropertyTypes.MINECRAFT_CONNECTION_NORTH, BlockPropertyTypes.MINECRAFT_CONNECTION_SOUTH, BlockPropertyTypes.MINECRAFT_CONNECTION_UP, BlockPropertyTypes.MINECRAFT_CONNECTION_WEST)
                             .build();
         }
         if (BlockTypes.CINNABAR == null) {
@@ -2788,6 +2789,13 @@ public final class BlockTypeDefaultInitializer {
                             .vanillaBlock(BlockId.DIRT_WITH_ROOTS)
                             .build();
         }
+        if (BlockTypes.DISC_PRESS == null) {
+            BlockTypes.DISC_PRESS = AllayBlockType
+                            .builder()
+                            .vanillaBlock(BlockId.DISC_PRESS)
+                            .setProperties(BlockPropertyTypes.MINECRAFT_CARDINAL_DIRECTION)
+                            .build();
+        }
         if (BlockTypes.DISPENSER == null) {
             BlockTypes.DISPENSER = AllayBlockType
                             .builder()
@@ -3785,7 +3793,7 @@ public final class BlockTypeDefaultInitializer {
             BlockTypes.FIRE = AllayBlockType
                             .builder()
                             .vanillaBlock(BlockId.FIRE)
-                            .setProperties(BlockPropertyTypes.AGE_16)
+                            .setProperties(BlockPropertyTypes.AGE_16, BlockPropertyTypes.MINECRAFT_CONNECTION_EAST, BlockPropertyTypes.MINECRAFT_CONNECTION_NORTH, BlockPropertyTypes.MINECRAFT_CONNECTION_SOUTH, BlockPropertyTypes.MINECRAFT_CONNECTION_UP, BlockPropertyTypes.MINECRAFT_CONNECTION_WEST)
                             .build();
         }
         if (BlockTypes.FIRE_CORAL == null) {
@@ -4002,6 +4010,9 @@ public final class BlockTypeDefaultInitializer {
                             .vanillaBlock(BlockId.GRAVEL)
                             .build();
         }
+    }
+
+    private static void initPart3() {
         if (BlockTypes.GRAY_CANDLE == null) {
             BlockTypes.GRAY_CANDLE = AllayBlockType
                             .builder(BlockCandleBehaviorImpl.class)
@@ -4009,9 +4020,6 @@ public final class BlockTypeDefaultInitializer {
                             .setProperties(BlockPropertyTypes.CANDLES, BlockPropertyTypes.LIT)
                             .build();
         }
-    }
-
-    private static void initPart3() {
         if (BlockTypes.GRAY_CANDLE_CAKE == null) {
             BlockTypes.GRAY_CANDLE_CAKE = AllayBlockType
                             .builder(BlockCandleCakeBehaviorImpl.class)
@@ -4538,6 +4546,20 @@ public final class BlockTypeDefaultInitializer {
             BlockTypes.ICE = AllayBlockType
                             .builder()
                             .vanillaBlock(BlockId.ICE)
+                            .build();
+        }
+        if (BlockTypes.ICE_CRYSTAL == null) {
+            BlockTypes.ICE_CRYSTAL = AllayBlockType
+                            .builder()
+                            .vanillaBlock(BlockId.ICE_CRYSTAL)
+                            .setProperties(BlockPropertyTypes.MINECRAFT_BLOCK_FACE)
+                            .build();
+        }
+        if (BlockTypes.ICICLE == null) {
+            BlockTypes.ICICLE = AllayBlockType
+                            .builder()
+                            .vanillaBlock(BlockId.ICICLE)
+                            .setProperties(BlockPropertyTypes.ATTACHED_BIT, BlockPropertyTypes.DRIPSTONE_THICKNESS, BlockPropertyTypes.HANGING)
                             .build();
         }
         if (BlockTypes.INFESTED_CHISELED_STONE_BRICKS == null) {
@@ -5299,6 +5321,9 @@ public final class BlockTypeDefaultInitializer {
                             .setProperties(BlockPropertyTypes.MINECRAFT_VERTICAL_HALF)
                             .build();
         }
+    }
+
+    private static void initPart4() {
         if (BlockTypes.LIME_WOOL_SLAB == null) {
             BlockTypes.LIME_WOOL_SLAB = AllayBlockType
                             .builder(BlockSlabBehaviorImpl.class)
@@ -5320,9 +5345,6 @@ public final class BlockTypeDefaultInitializer {
                             .setProperties(BlockPropertyTypes.MINECRAFT_CARDINAL_DIRECTION)
                             .build();
         }
-    }
-
-    private static void initPart4() {
         if (BlockTypes.LIT_DEEPSLATE_REDSTONE_ORE == null) {
             BlockTypes.LIT_DEEPSLATE_REDSTONE_ORE = AllayBlockType
                             .builder(BlockOreBehaviorImpl.class)
@@ -6640,6 +6662,9 @@ public final class BlockTypeDefaultInitializer {
                             .setProperties(BlockPropertyTypes.MINECRAFT_VERTICAL_HALF)
                             .build();
         }
+    }
+
+    private static void initPart5() {
         if (BlockTypes.POLISHED_ANDESITE_STAIRS == null) {
             BlockTypes.POLISHED_ANDESITE_STAIRS = AllayBlockType
                             .builder(BlockStairsBehaviorImpl.class)
@@ -6660,9 +6685,6 @@ public final class BlockTypeDefaultInitializer {
                             .vanillaBlock(BlockId.POLISHED_BLACKSTONE)
                             .build();
         }
-    }
-
-    private static void initPart5() {
         if (BlockTypes.POLISHED_BLACKSTONE_BRICK_DOUBLE_SLAB == null) {
             BlockTypes.POLISHED_BLACKSTONE_BRICK_DOUBLE_SLAB = AllayBlockType
                             .builder(BlockDoubleSlabBehaviorImpl.class)
@@ -7635,7 +7657,7 @@ public final class BlockTypeDefaultInitializer {
             BlockTypes.REDSTONE_WIRE = AllayBlockType
                             .builder()
                             .vanillaBlock(BlockId.REDSTONE_WIRE)
-                            .setProperties(BlockPropertyTypes.REDSTONE_SIGNAL)
+                            .setProperties(BlockPropertyTypes.REDSTONE_EAST, BlockPropertyTypes.REDSTONE_NORTH, BlockPropertyTypes.REDSTONE_SIGNAL, BlockPropertyTypes.REDSTONE_SOUTH, BlockPropertyTypes.REDSTONE_WEST)
                             .build();
         }
         if (BlockTypes.REEDS == null) {
@@ -7986,6 +8008,9 @@ public final class BlockTypeDefaultInitializer {
                             .setProperties(BlockPropertyTypes.MINECRAFT_CORNER, BlockPropertyTypes.UPSIDE_DOWN_BIT, BlockPropertyTypes.WEIRDO_DIRECTION)
                             .build();
         }
+    }
+
+    private static void initPart6() {
         if (BlockTypes.SMOOTH_STONE == null) {
             BlockTypes.SMOOTH_STONE = AllayBlockType
                             .builder()
@@ -8006,9 +8031,6 @@ public final class BlockTypeDefaultInitializer {
                             .setProperties(BlockPropertyTypes.MINECRAFT_VERTICAL_HALF)
                             .build();
         }
-    }
-
-    private static void initPart6() {
         if (BlockTypes.SNIFFER_EGG == null) {
             BlockTypes.SNIFFER_EGG = AllayBlockType
                             .builder()
@@ -9348,6 +9370,9 @@ public final class BlockTypeDefaultInitializer {
                             .setProperties(BlockPropertyTypes.MINECRAFT_VERTICAL_HALF)
                             .build();
         }
+    }
+
+    private static void initPart7() {
         if (BlockTypes.WAXED_OXIDIZED_LIGHTNING_ROD == null) {
             BlockTypes.WAXED_OXIDIZED_LIGHTNING_ROD = AllayBlockType
                             .builder(BlockLightningRodBehaviorImpl.class)
@@ -9367,9 +9392,6 @@ public final class BlockTypeDefaultInitializer {
                             .vanillaBlock(BlockId.WAXED_WEATHERED_COPPER)
                             .build();
         }
-    }
-
-    private static void initPart7() {
         if (BlockTypes.WAXED_WEATHERED_COPPER_BARS == null) {
             BlockTypes.WAXED_WEATHERED_COPPER_BARS = AllayBlockType
                             .builder(BlockCopperBarsBehaviorImpl.class)

@@ -3498,6 +3498,12 @@ public final class ItemTypeDefaultInitializer {
                             .vanillaItem(ItemId.DISC_FRAGMENT_5)
                             .build();
         }
+        if (ItemTypes.DISC_PRESS == null) {
+            ItemTypes.DISC_PRESS = AllayItemType
+                            .builder()
+                            .vanillaItem(ItemId.DISC_PRESS)
+                            .build();
+        }
         if (ItemTypes.DISPENSER == null) {
             ItemTypes.DISPENSER = AllayItemType
                             .builder()
@@ -3702,15 +3708,15 @@ public final class ItemTypeDefaultInitializer {
                             .vanillaItem(ItemId.ELEMENT_107)
                             .build();
         }
+    }
+
+    private static void initPart3() {
         if (ItemTypes.ELEMENT_108 == null) {
             ItemTypes.ELEMENT_108 = AllayItemType
                             .builder()
                             .vanillaItem(ItemId.ELEMENT_108)
                             .build();
         }
-    }
-
-    private static void initPart3() {
         if (ItemTypes.ELEMENT_109 == null) {
             ItemTypes.ELEMENT_109 = AllayItemType
                             .builder()
@@ -4833,6 +4839,12 @@ public final class ItemTypeDefaultInitializer {
                             .vanillaItem(ItemId.FROG_SPAWN_EGG)
                             .build();
         }
+        if (ItemTypes.FROSTBITE_SPAWN_EGG == null) {
+            ItemTypes.FROSTBITE_SPAWN_EGG = AllayItemType
+                            .builder(ItemSpawnEggStackImpl.class)
+                            .vanillaItem(ItemId.FROSTBITE_SPAWN_EGG)
+                            .build();
+        }
         if (ItemTypes.FROSTED_ICE == null) {
             ItemTypes.FROSTED_ICE = AllayItemType
                             .builder()
@@ -4899,6 +4911,9 @@ public final class ItemTypeDefaultInitializer {
                             .vanillaItem(ItemId.GLOW_BERRIES)
                             .build();
         }
+    }
+
+    private static void initPart4() {
         if (ItemTypes.GLOW_FRAME == null) {
             ItemTypes.GLOW_FRAME = AllayItemType
                             .builder()
@@ -4911,9 +4926,6 @@ public final class ItemTypeDefaultInitializer {
                             .vanillaItem(ItemId.GLOW_INK_SAC)
                             .build();
         }
-    }
-
-    private static void initPart4() {
         if (ItemTypes.GLOW_LICHEN == null) {
             ItemTypes.GLOW_LICHEN = AllayItemType
                             .builder()
@@ -5784,6 +5796,18 @@ public final class ItemTypeDefaultInitializer {
                             .vanillaItem(ItemId.ICE_BOMB)
                             .build();
         }
+        if (ItemTypes.ICE_CRYSTAL == null) {
+            ItemTypes.ICE_CRYSTAL = AllayItemType
+                            .builder()
+                            .vanillaItem(ItemId.ICE_CRYSTAL)
+                            .build();
+        }
+        if (ItemTypes.ICICLE == null) {
+            ItemTypes.ICICLE = AllayItemType
+                            .builder()
+                            .vanillaItem(ItemId.ICICLE)
+                            .build();
+        }
         if (ItemTypes.INFESTED_CHISELED_STONE_BRICKS == null) {
             ItemTypes.INFESTED_CHISELED_STONE_BRICKS = AllayItemType
                             .builder()
@@ -6090,6 +6114,9 @@ public final class ItemTypeDefaultInitializer {
                             .vanillaItem(ItemId.JIGSAW)
                             .build();
         }
+    }
+
+    private static void initPart5() {
         if (ItemTypes.JUKEBOX == null) {
             ItemTypes.JUKEBOX = AllayItemType
                             .builder()
@@ -6114,9 +6141,6 @@ public final class ItemTypeDefaultInitializer {
                             .vanillaItem(ItemId.JUNGLE_CHEST_BOAT)
                             .build();
         }
-    }
-
-    private static void initPart5() {
         if (ItemTypes.JUNGLE_DOOR == null) {
             ItemTypes.JUNGLE_DOOR = AllayItemType
                             .builder()
@@ -7293,6 +7317,9 @@ public final class ItemTypeDefaultInitializer {
                             .vanillaItem(ItemId.MOB_SPAWNER)
                             .build();
         }
+    }
+
+    private static void initPart6() {
         if (ItemTypes.MOJANG_BANNER_PATTERN == null) {
             ItemTypes.MOJANG_BANNER_PATTERN = AllayItemType
                             .builder()
@@ -7317,9 +7344,6 @@ public final class ItemTypeDefaultInitializer {
                             .vanillaItem(ItemId.MOSS_BLOCK)
                             .build();
         }
-    }
-
-    private static void initPart6() {
         if (ItemTypes.MOSS_CARPET == null) {
             ItemTypes.MOSS_CARPET = AllayItemType
                             .builder()
@@ -8496,6 +8520,9 @@ public final class ItemTypeDefaultInitializer {
                             .vanillaItem(ItemId.PINK_CONCRETE_DOUBLE_SLAB)
                             .build();
         }
+    }
+
+    private static void initPart7() {
         if (ItemTypes.PINK_CONCRETE_POWDER == null) {
             ItemTypes.PINK_CONCRETE_POWDER = AllayItemType
                             .builder()
@@ -8520,9 +8547,6 @@ public final class ItemTypeDefaultInitializer {
                             .vanillaItem(ItemId.PINK_CUSHION)
                             .build();
         }
-    }
-
-    private static void initPart7() {
         if (ItemTypes.PINK_DYE == null) {
             ItemTypes.PINK_DYE = AllayItemType
                             .builder(ItemDyeStackImpl.class)
@@ -9699,6 +9723,9 @@ public final class ItemTypeDefaultInitializer {
                             .vanillaItem(ItemId.RED_SANDSTONE)
                             .build();
         }
+    }
+
+    private static void initPart8() {
         if (ItemTypes.RED_SANDSTONE_DOUBLE_SLAB == null) {
             ItemTypes.RED_SANDSTONE_DOUBLE_SLAB = AllayItemType
                             .builder()
@@ -9723,9 +9750,6 @@ public final class ItemTypeDefaultInitializer {
                             .vanillaItem(ItemId.RED_SANDSTONE_WALL)
                             .build();
         }
-    }
-
-    private static void initPart8() {
         if (ItemTypes.RED_SHRUB == null) {
             ItemTypes.RED_SHRUB = AllayItemType
                             .builder()
@@ -10902,6 +10926,9 @@ public final class ItemTypeDefaultInitializer {
                             .vanillaItem(ItemId.STRIPPED_PALE_OAK_LOG)
                             .build();
         }
+    }
+
+    private static void initPart9() {
         if (ItemTypes.STRIPPED_PALE_OAK_WOOD == null) {
             ItemTypes.STRIPPED_PALE_OAK_WOOD = AllayItemType
                             .builder()
@@ -10926,9 +10953,6 @@ public final class ItemTypeDefaultInitializer {
                             .vanillaItem(ItemId.STRIPPED_SPRUCE_LOG)
                             .build();
         }
-    }
-
-    private static void initPart9() {
         if (ItemTypes.STRIPPED_SPRUCE_WOOD == null) {
             ItemTypes.STRIPPED_SPRUCE_WOOD = AllayItemType
                             .builder()
@@ -12105,6 +12129,9 @@ public final class ItemTypeDefaultInitializer {
                             .vanillaItem(ItemId.WEATHERED_LIGHTNING_ROD)
                             .build();
         }
+    }
+
+    private static void initPart10() {
         if (ItemTypes.WEB == null) {
             ItemTypes.WEB = AllayItemType
                             .builder()
@@ -12129,9 +12156,6 @@ public final class ItemTypeDefaultInitializer {
                             .vanillaItem(ItemId.WHEAT)
                             .build();
         }
-    }
-
-    private static void initPart10() {
         if (ItemTypes.WHEAT_SEEDS == null) {
             ItemTypes.WHEAT_SEEDS = AllayItemType
                             .builder()

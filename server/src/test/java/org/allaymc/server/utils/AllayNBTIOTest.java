@@ -107,6 +107,25 @@ class AllayNBTIOTest {
     }
 
     /**
+     * Reads a legacy spawn egg carrying the 1.26.60 frostbite metadata value.
+     * Item migration must select the frostbite spawn egg type while preserving
+     * the saved stack count.
+     */
+    @Test
+    void upgradesLegacyFrostbiteSpawnEgg() {
+        var oldItem = NbtMap.builder()
+                .putString("Name", "minecraft:spawn_egg")
+                .putByte("Count", (byte) 2)
+                .putShort("Damage", (short) 155)
+                .build();
+
+        var item = NBTIO.getAPI().fromItemStackNBT(oldItem);
+
+        assertEquals(ItemTypes.FROSTBITE_SPAWN_EGG, item.getItemType());
+        assertEquals(2, item.getCount());
+    }
+
+    /**
      * Saves a villager and reconstructs it in the spawn dimension. Saving the reconstructed entity
      * must produce NBT equal to the original entity's persisted representation.
      */

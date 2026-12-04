@@ -12,6 +12,15 @@ Unless otherwise specified, any version comparison below is the comparison of th
 
 <small>[Compare with 0.15.0](https://github.com/AllayMC/Allay/compare/0.15.0...HEAD)</small>
 
+### Added
+
+- (API) Added the new 1.26.60 vanilla block and item types (`BlockTypes.DISC_PRESS`, `BlockTypes.ICE_CRYSTAL`,
+  `BlockTypes.ICICLE`, `ItemTypes.FROSTBITE_SPAWN_EGG`), vertical connection properties
+  (`BlockPropertyTypes.MINECRAFT_CONNECTION_UP`, `BlockPropertyTypes.MINECRAFT_CONNECTION_DOWN`), and redstone wire
+  side-connection properties (`BlockPropertyTypes.REDSTONE_NORTH`, `REDSTONE_SOUTH`, `REDSTONE_EAST`, `REDSTONE_WEST`
+  using `RedstoneSide`).
+- Updated the vanilla feature baseline to MCBE 1.26.60.
+
 # 0.15.0 (API 0.30.0) - 2026/12/1
 
 <small>[Compare with 0.14.0](https://github.com/AllayMC/Allay/compare/0.14.0...0.15.0)</small>

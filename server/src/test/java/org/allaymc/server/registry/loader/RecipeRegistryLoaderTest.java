@@ -24,7 +24,7 @@ class RecipeRegistryLoaderTest {
     /**
      * Loads the bundled recipe resource after item registration. The resulting registry must
      * contain the tag-based log cooking recipe and all 223 furnace recipes from
-     * the 1.26.50 export, including the three poplar leaf variants.
+     * the 1.26.60 export, including the three poplar leaf variants.
      */
     @Test
     void testLoadCurrentFurnaceRecipes() {

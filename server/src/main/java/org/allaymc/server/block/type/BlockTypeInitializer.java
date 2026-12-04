@@ -1883,14 +1883,22 @@ public final class BlockTypeInitializer {
 
     /**
      * Registers the fire family and assigns its {@code BlockTypes} references.
-     * Normal and soul fire both enumerate age, but their base component classes
-     * distinguish the two configured behavior variants.
+     * Normal fire enumerates age alongside its five directional connection
+     * properties, while soul fire enumerates only age, and their base component
+     * classes distinguish the two configured behavior variants.
      */
     public static void initFire() {
         BlockTypes.FIRE = AllayBlockType
                 .builder()
                 .vanillaBlock(BlockId.FIRE)
-                .setProperties(BlockPropertyTypes.AGE_16)
+                .setProperties(
+                        BlockPropertyTypes.AGE_16,
+                        BlockPropertyTypes.MINECRAFT_CONNECTION_EAST,
+                        BlockPropertyTypes.MINECRAFT_CONNECTION_NORTH,
+                        BlockPropertyTypes.MINECRAFT_CONNECTION_SOUTH,
+                        BlockPropertyTypes.MINECRAFT_CONNECTION_UP,
+                        BlockPropertyTypes.MINECRAFT_CONNECTION_WEST
+                )
                 .setBaseComponentSupplier(BlockFireBaseComponentImpl::new)
                 .build();
         BlockTypes.SOUL_FIRE = AllayBlockType
@@ -2666,13 +2674,22 @@ public final class BlockTypeInitializer {
 
     /**
      * Registers the chorus plant family and assigns its {@code BlockTypes}
-     * references. The type installs chorus-plant behavior without adding a property
-     * domain here, while vanilla registry data supplies its physical metadata.
+     * references. The type enumerates its six directional connection properties
+     * and installs chorus-plant behavior, while vanilla registry data supplies
+     * its physical metadata.
      */
     public static void initChorusPlant() {
         BlockTypes.CHORUS_PLANT = AllayBlockType
                 .builder()
                 .vanillaBlock(BlockId.CHORUS_PLANT)
+                .setProperties(
+                        BlockPropertyTypes.MINECRAFT_CONNECTION_DOWN,
+                        BlockPropertyTypes.MINECRAFT_CONNECTION_EAST,
+                        BlockPropertyTypes.MINECRAFT_CONNECTION_NORTH,
+                        BlockPropertyTypes.MINECRAFT_CONNECTION_SOUTH,
+                        BlockPropertyTypes.MINECRAFT_CONNECTION_UP,
+                        BlockPropertyTypes.MINECRAFT_CONNECTION_WEST
+                )
                 .setBaseComponentSupplier(BlockChorusPlantBaseComponentImpl::new)
                 .build();
     }
@@ -3261,15 +3278,21 @@ public final class BlockTypeInitializer {
 
     /**
      * Registers the redstone wire family and assigns its {@code BlockTypes}
-     * references. The type enumerates signal strength and installs the
-     * redstone-wire base component while retaining its vanilla physical state
-     * metadata.
+     * references. The type enumerates signal strength alongside its four
+     * directional side-connection properties and installs the redstone-wire
+     * base component while retaining its vanilla physical state metadata.
      */
     public static void initRedstoneWire() {
         BlockTypes.REDSTONE_WIRE = AllayBlockType
                 .builder()
                 .vanillaBlock(BlockId.REDSTONE_WIRE)
-                .setProperties(BlockPropertyTypes.REDSTONE_SIGNAL)
+                .setProperties(
+                        BlockPropertyTypes.REDSTONE_EAST,
+                        BlockPropertyTypes.REDSTONE_NORTH,
+                        BlockPropertyTypes.REDSTONE_SIGNAL,
+                        BlockPropertyTypes.REDSTONE_SOUTH,
+                        BlockPropertyTypes.REDSTONE_WEST
+                )
                 .setBaseComponentSupplier(BlockRedstoneWireBaseComponentImpl::new)
                 .build();
     }

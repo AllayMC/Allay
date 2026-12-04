@@ -1,6 +1,7 @@
 package org.allaymc.server.world.storage.leveldb.codec;
 
 import org.allaymc.api.block.property.enums.MinecraftCorner;
+import org.allaymc.api.block.property.enums.RedstoneSide;
 import org.allaymc.api.block.type.BlockTypes;
 import org.allaymc.api.utils.NBTIO;
 import org.allaymc.api.world.dimension.DimensionTypes;
@@ -123,6 +124,82 @@ class ChunkSectionCodecTest {
 
         assertNotNull(decoded);
         for (int i = 0; i < 4; i++) {
+            assertEquals(states.get(i), decoded.blockLayers()[0].get(i));
+        }
+    }
+
+    /**
+     * Loads 1.26.50 chorus plant, fire, and redstone wire states written with the
+     * previous 1.26.50.0 storage marker. Migration must supply the new 1.26.60
+     * connection and redstone side defaults without losing fire age or signal level.
+     */
+    @Test
+    void upgrades12650ChorusPlantFireAndRedstoneWireStates() {
+        int previousVersion = 0x011a3200;
+        assertTrue(previousVersion < ProtocolInfo.BLOCK_STATE_VERSION_NUM);
+        var oldChorus = NbtMap.builder()
+                .putString("name", "minecraft:chorus_plant")
+                .putCompound("states", NbtMap.EMPTY)
+                .putInt("version", previousVersion)
+                .build();
+        var oldFire = NbtMap.builder()
+                .putString("name", "minecraft:fire")
+                .putCompound("states", NbtMap.builder().putInt("age", 9).build())
+                .putInt("version", previousVersion)
+                .build();
+        var oldRedstone = NbtMap.builder()
+                .putString("name", "minecraft:redstone_wire")
+                .putCompound("states", NbtMap.builder().putInt("redstone_signal", 12).build())
+                .putInt("version", previousVersion)
+                .build();
+        var palette = new Palette<>(oldChorus);
+        palette.set(1, oldFire);
+        palette.set(2, oldRedstone);
+        var bytes = LevelDBUtils.withByteBufToArray(buffer -> {
+            buffer.writeByte(AllayChunkSection.CURRENT_CHUNK_SECTION_VERSION);
+            buffer.writeByte(1);
+            buffer.writeByte(0);
+            palette.writeToStorage(buffer, state -> state);
+        });
+
+        var decoded = ChunkSectionCodec.deserialize(bytes, 0, 0, 0);
+
+        assertNotNull(decoded);
+        var expectedChorus = BlockTypes.CHORUS_PLANT.getDefaultState();
+        var expectedFire = BlockTypes.FIRE.getDefaultState().setPropertyValue(AGE_16, 9);
+        var expectedRedstone = BlockTypes.REDSTONE_WIRE.getDefaultState().setPropertyValue(REDSTONE_SIGNAL, 12);
+        assertEquals(expectedChorus, decoded.blockLayers()[0].get(0));
+        assertEquals(expectedFire, decoded.blockLayers()[0].get(1));
+        assertEquals(expectedRedstone, decoded.blockLayers()[0].get(2));
+        assertEquals(expectedChorus, NBTIO.getAPI().fromBlockStateNBT(oldChorus));
+        assertEquals(expectedFire, NBTIO.getAPI().fromBlockStateNBT(oldFire));
+        assertEquals(expectedRedstone, NBTIO.getAPI().fromBlockStateNBT(oldRedstone));
+    }
+
+    /**
+     * Saves chorus plant, fire, and redstone wire with nondefault 1.26.60 vertical
+     * connection and side-connection values. Reloading the section must preserve
+     * every selected property instead of collapsing to default states.
+     */
+    @Test
+    void preserves12660ConnectionAndRedstoneSideStates() {
+        var section = new AllayChunkSection((byte) 0);
+        var states = section.blockLayers()[0];
+        states.set(0, BlockTypes.CHORUS_PLANT.getDefaultState()
+                .setPropertyValue(MINECRAFT_CONNECTION_UP, true)
+                .setPropertyValue(MINECRAFT_CONNECTION_DOWN, true));
+        states.set(1, BlockTypes.FIRE.getDefaultState()
+                .setPropertyValue(AGE_16, 4)
+                .setPropertyValue(MINECRAFT_CONNECTION_EAST, true));
+        states.set(2, BlockTypes.REDSTONE_WIRE.getDefaultState()
+                .setPropertyValue(REDSTONE_SIGNAL, 8)
+                .setPropertyValue(REDSTONE_NORTH, RedstoneSide.UP)
+                .setPropertyValue(REDSTONE_EAST, RedstoneSide.SIDE));
+
+        var decoded = ChunkSectionCodec.deserialize(ChunkSectionCodec.serialize(section, 0), 0, 0, 0);
+
+        assertNotNull(decoded);
+        for (int i = 0; i < 3; i++) {
             assertEquals(states.get(i), decoded.blockLayers()[0].get(i));
         }
     }

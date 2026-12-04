@@ -3420,7 +3420,7 @@ public interface TrKeys {
     String MC_COMMANDS_DEOP_DESCRIPTION = "minecraft:commands.deop.description";
 
     /**
-     * {@literal Could not de-op (permission level too high): %s}
+     * {@literal Could not de-op: %s}
      */
     String MC_COMMANDS_DEOP_FAILED = "minecraft:commands.deop.failed";
 
@@ -4820,7 +4820,7 @@ public interface TrKeys {
     String MC_COMMANDS_OP_DESCRIPTION = "minecraft:commands.op.description";
 
     /**
-     * {@literal Could not op (already op or higher): %s}
+     * {@literal Could not op: %s}
      */
     String MC_COMMANDS_OP_FAILED = "minecraft:commands.op.failed";
 
@@ -8653,6 +8653,41 @@ public interface TrKeys {
      * {@literal Server policy forbids client join.}
      */
     String MC_DISCONNECTIONSCREEN_EDITOR_JOININTENTPOLICYFAILURE = "minecraft:disconnectionScreen.editor.joinIntentPolicyFailure";
+
+    /**
+     * {@literal Client is not Editor-capable.}
+     */
+    String MC_DISCONNECTIONSCREEN_EDITOR_JOININTENTPOLICYFAILURE_EDITORCLIENTREQUIRED = "minecraft:disconnectionScreen.editor.joinIntentPolicyFailure.editorClientRequired";
+
+    /**
+     * {@literal Editor world only accepts Editor clients with EditorIntent.}
+     */
+    String MC_DISCONNECTIONSCREEN_EDITOR_JOININTENTPOLICYFAILURE_EDITORCLIENTWITHEDITORINTENTREQUIRED = "minecraft:disconnectionScreen.editor.joinIntentPolicyFailure.editorClientWithEditorIntentRequired";
+
+    /**
+     * {@literal World is not an Editor Project.}
+     */
+    String MC_DISCONNECTIONSCREEN_EDITOR_JOININTENTPOLICYFAILURE_EDITORWORLDREQUIRED = "minecraft:disconnectionScreen.editor.joinIntentPolicyFailure.editorWorldRequired";
+
+    /**
+     * {@literal Unknown connection join error.}
+     */
+    String MC_DISCONNECTIONSCREEN_EDITOR_JOININTENTPOLICYFAILURE_UNKNOWNERROR = "minecraft:disconnectionScreen.editor.joinIntentPolicyFailure.unknownError";
+
+    /**
+     * {@literal Unknown server policy.}
+     */
+    String MC_DISCONNECTIONSCREEN_EDITOR_JOININTENTPOLICYFAILURE_UNKNOWNSERVERPOLICY = "minecraft:disconnectionScreen.editor.joinIntentPolicyFailure.unknownServerPolicy";
+
+    /**
+     * {@literal Server only accepts vanilla connections.}
+     */
+    String MC_DISCONNECTIONSCREEN_EDITOR_JOININTENTPOLICYFAILURE_VANILLACLIENTREQUIRED = "minecraft:disconnectionScreen.editor.joinIntentPolicyFailure.vanillaClientRequired";
+
+    /**
+     * {@literal Non-Editor world only accepts vanilla connections.}
+     */
+    String MC_DISCONNECTIONSCREEN_EDITOR_JOININTENTPOLICYFAILURE_VANILLACONNECTIONREQUIRED = "minecraft:disconnectionScreen.editor.joinIntentPolicyFailure.vanillaConnectionRequired";
 
     /**
      * {@literal The server is not in Editor Mode. Failed to connect.}
@@ -17865,22 +17900,22 @@ public interface TrKeys {
     String MC_ITEM_MAP_EXPLORATION_DESERT_PYRAMID_NAME = "minecraft:item.map.exploration.desert_pyramid.name";
 
     /**
-     * {@literal Jungle Explorer Map}
+     * {@literal Jungle Pyramid Map}
      */
     String MC_ITEM_MAP_EXPLORATION_JUNGLE_TEMPLE_NAME = "minecraft:item.map.exploration.jungle_temple.name";
 
     /**
-     * {@literal Woodland Explorer Map}
+     * {@literal Woodland Mansion Map}
      */
     String MC_ITEM_MAP_EXPLORATION_MANSION_NAME = "minecraft:item.map.exploration.mansion.name";
 
     /**
-     * {@literal Ocean Explorer Map}
+     * {@literal Ocean Monument Map}
      */
     String MC_ITEM_MAP_EXPLORATION_MONUMENT_NAME = "minecraft:item.map.exploration.monument.name";
 
     /**
-     * {@literal Swamp Explorer Map}
+     * {@literal Swamp Hut Map}
      */
     String MC_ITEM_MAP_EXPLORATION_SWAMP_HUT_NAME = "minecraft:item.map.exploration.swamp_hut.name";
 
@@ -17890,7 +17925,7 @@ public interface TrKeys {
     String MC_ITEM_MAP_EXPLORATION_TREASURE_NAME = "minecraft:item.map.exploration.treasure.name";
 
     /**
-     * {@literal Trial Explorer Map}
+     * {@literal Buried Trial Chambers Map}
      */
     String MC_ITEM_MAP_EXPLORATION_TRIAL_CHAMBERS_NAME = "minecraft:item.map.exploration.trial_chambers.name";
 
@@ -21705,6 +21740,106 @@ public interface TrKeys {
     String MC_MAP_TOOLTIP_UNKOWN = "minecraft:map.toolTip.unkown";
 
     /**
+     * {@literal Leave}
+     */
+    String MC_MATCHMAKING_LEAVEEXPERIENCE_CONFIRM = "minecraft:matchmaking.leaveExperience.confirm";
+
+    /**
+     * {@literal Are you sure you want to leave the experience?}
+     */
+    String MC_MATCHMAKING_LEAVEEXPERIENCE_MESSAGE = "minecraft:matchmaking.leaveExperience.message";
+
+    /**
+     * {@literal Leave experience?}
+     */
+    String MC_MATCHMAKING_LEAVEEXPERIENCE_TITLE = "minecraft:matchmaking.leaveExperience.title";
+
+    /**
+     * {@literal Are you sure you want to leave the experience? Doing so will cause your entire party to leave the queue.}
+     */
+    String MC_MATCHMAKING_LEAVEEXPERIENCE_TTS = "minecraft:matchmaking.leaveExperience.tts";
+
+    /**
+     * {@literal Doing so will cause your entire party to leave the queue.}
+     */
+    String MC_MATCHMAKING_LEAVEEXPERIENCE_WARNING = "minecraft:matchmaking.leaveExperience.warning";
+
+    /**
+     * {@literal Go back}
+     */
+    String MC_MATCHMAKING_MODAL_GOBACK = "minecraft:matchmaking.modal.goBack";
+
+    /**
+     * {@literal The queue was canceled}
+     */
+    String MC_MATCHMAKING_TOAST_CANCELED = "minecraft:matchmaking.toast.canceled";
+
+    /**
+     * {@literal %s canceled the queue}
+     */
+    String MC_MATCHMAKING_TOAST_CANCELEDBYPLAYER = "minecraft:matchmaking.toast.canceledByPlayer";
+
+    /**
+     * {@literal Exit Queue}
+     */
+    String MC_MATCHMAKING_TOAST_EXITQUEUE = "minecraft:matchmaking.toast.exitQueue";
+
+    /**
+     * {@literal In queue: %s}
+     */
+    String MC_MATCHMAKING_TOAST_INQUEUE = "minecraft:matchmaking.toast.inQueue";
+
+    /**
+     * {@literal In Queue}
+     */
+    String MC_MATCHMAKING_TOAST_INQUEUELABEL = "minecraft:matchmaking.toast.inQueueLabel";
+
+    /**
+     * {@literal You left the experience, the queue is canceled}
+     */
+    String MC_MATCHMAKING_TOAST_LEFTEXPERIENCE = "minecraft:matchmaking.toast.leftExperience";
+
+    /**
+     * {@literal Loading %s!}
+     */
+    String MC_MATCHMAKING_TOAST_LOADING = "minecraft:matchmaking.toast.loading";
+
+    /**
+     * {@literal You left the server, the queue is canceled}
+     */
+    String MC_MATCHMAKING_TOAST_LOCALPLAYERLEFTSERVER = "minecraft:matchmaking.toast.localPlayerLeftServer";
+
+    /**
+     * {@literal The party has left the queue}
+     */
+    String MC_MATCHMAKING_TOAST_PARTYLEFTQUEUE = "minecraft:matchmaking.toast.partyLeftQueue";
+
+    /**
+     * {@literal %s left the server, the queue is canceled}
+     */
+    String MC_MATCHMAKING_TOAST_PLAYERLEFTSERVER = "minecraft:matchmaking.toast.playerLeftServer";
+
+    /**
+     * {@literal You left the queue}
+     */
+    String MC_MATCHMAKING_TOAST_QUEUECANCELED = "minecraft:matchmaking.toast.queueCanceled";
+
+    /**
+     * {@literal Rejoining the queue with your party}
+     */
+    String MC_MATCHMAKING_TOAST_REQUEUEASPARTY = "minecraft:matchmaking.toast.requeueAsParty";
+
+    /**
+     * {@literal The server shut down, the queue is canceled}
+     */
+    String MC_MATCHMAKING_TOAST_SERVERSHUTDOWN = "minecraft:matchmaking.toast.serverShutdown";
+
+    /**
+     * {@literal The queue timed out}
+     */
+    String MC_MATCHMAKING_TOAST_TIMEDOUT = "minecraft:matchmaking.toast.timedOut";
+
+    /**
      * {@literal Press %1#s to dismount}
      */
     String MC_MOUNT_ONBOARD = "minecraft:mount.onboard";
@@ -22323,6 +22458,46 @@ public interface TrKeys {
      * {@literal In Pass}
      */
     String MC_PERSONA_CSB_SEE_SUBSCRIPTION = "minecraft:persona.csb.see.subscription";
+
+    /**
+     * {@literal The uploaded skin was flagged as violating community standards.}
+     */
+    String MC_PERSONA_CUSTOMSKINS_ERROR_COMMUNITYSTANDARDSVIOLATION = "minecraft:persona.customskins.error.communitystandardsviolation";
+
+    /**
+     * {@literal The decoded bytes could not be loaded as a PNG image.}
+     */
+    String MC_PERSONA_CUSTOMSKINS_ERROR_FAILEDLOADINGPNG = "minecraft:persona.customskins.error.failedloadingpng";
+
+    /**
+     * {@literal The uploaded PNG exceeds the configured maximum size in bytes.}
+     */
+    String MC_PERSONA_CUSTOMSKINS_ERROR_IMAGETOOLARGE = "minecraft:persona.customskins.error.imagetoolarge";
+
+    /**
+     * {@literal The supplied string is not valid Base64.}
+     */
+    String MC_PERSONA_CUSTOMSKINS_ERROR_INVALIDBASE64 = "minecraft:persona.customskins.error.invalidbase64";
+
+    /**
+     * {@literal The uploaded PNG's width/height combination is not in the allowed set.}
+     */
+    String MC_PERSONA_CUSTOMSKINS_ERROR_INVALIDDIMENSIONS = "minecraft:persona.customskins.error.invaliddimensions";
+
+    /**
+     * {@literal No Skin exists in storage for the requested SkinId.}
+     */
+    String MC_PERSONA_CUSTOMSKINS_ERROR_RECORDNOTFOUND = "minecraft:persona.customskins.error.recordnotfound";
+
+    /**
+     * {@literal Skin Upload Error}
+     */
+    String MC_PERSONA_CUSTOMSKINS_ERROR_TITLE = "minecraft:persona.customskins.error.title";
+
+    /**
+     * {@literal Unexpected error during Custom Skin upload.}
+     */
+    String MC_PERSONA_CUSTOMSKINS_ERROR_UNEXPECTEDERROR = "minecraft:persona.customskins.error.unexpectederror";
 
     /**
      * {@literal medium}

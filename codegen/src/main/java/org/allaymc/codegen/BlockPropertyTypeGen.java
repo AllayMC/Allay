@@ -23,11 +23,12 @@ import static org.allaymc.codegen.Utils.convertToPascalCase;
  * values are not preserved as separate restrictions.
  *
  * <p>
- * Direction-specific wall and pale-moss properties share enum classes because
- * the generator maps those serialized names to a common representation. Their
- * definitions can therefore overwrite the same enum output during one run. The
- * generated property table retains individual serialization names and builds a
- * values list for consumers enumerating all generated types.
+ * Direction-specific wall, pale-moss, and redstone-wire properties share enum
+ * classes because the generator maps those serialized names to a common
+ * representation. Their definitions can therefore overwrite the same enum
+ * output during one run. The generated property table retains individual
+ * serialization names and builds a values list for consumers enumerating all
+ * generated types.
  *
  * @author daoge_cmd | IWareQ | Cool_Loong
  */
@@ -248,10 +249,11 @@ public class BlockPropertyTypeGen {
              * Returns the enum class name associated with this serialized
              * property. {@code serializationName} containing
              * {@code "wall_connection_type_"} selects
-             * {@code WallConnectionType}, and {@code "pale_moss_carpet_side_"}
-             * selects {@code PaleMossCarpetSide}. Other names replace namespace
-             * separators before Pascal-case conversion, without checking for
-             * name collisions.
+             * {@code WallConnectionType}, {@code "pale_moss_carpet_side_"}
+             * selects {@code PaleMossCarpetSide}, and the directional
+             * {@code "redstone_*"} side properties select {@code RedstoneSide}.
+             * Other names replace namespace separators before Pascal-case
+             * conversion, without checking for name collisions.
              */
             public String getEnumClassName() {
                 // Directional variants use shared enum representations, so block
@@ -261,6 +263,12 @@ public class BlockPropertyTypeGen {
                 }
                 if (serializationName.contains("pale_moss_carpet_side_")) {
                     return "PaleMossCarpetSide";
+                }
+                if (serializationName.equals("redstone_east") ||
+                    serializationName.equals("redstone_north") ||
+                    serializationName.equals("redstone_south") ||
+                    serializationName.equals("redstone_west")) {
+                    return "RedstoneSide";
                 }
 
                 // Namespaced property names can contain a colon, which must be

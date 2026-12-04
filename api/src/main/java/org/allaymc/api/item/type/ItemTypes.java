@@ -1232,6 +1232,8 @@ public final class ItemTypes {
 
     public static ItemType<ItemStack> DISC_FRAGMENT_5;
 
+    public static ItemType<ItemStack> DISC_PRESS;
+
     public static ItemType<ItemStack> DISPENSER;
 
     public static ItemType<ItemSpawnEggStack> DOLPHIN_SPAWN_EGG;
@@ -1676,6 +1678,8 @@ public final class ItemTypes {
 
     public static ItemType<ItemSpawnEggStack> FROG_SPAWN_EGG;
 
+    public static ItemType<ItemSpawnEggStack> FROSTBITE_SPAWN_EGG;
+
     public static ItemType<ItemStack> FROSTED_ICE;
 
     public static ItemType<ItemStack> FURNACE;
@@ -1991,6 +1995,10 @@ public final class ItemTypes {
     public static ItemType<ItemStack> ICE;
 
     public static ItemType<ItemStack> ICE_BOMB;
+
+    public static ItemType<ItemStack> ICE_CRYSTAL;
+
+    public static ItemType<ItemStack> ICICLE;
 
     public static ItemType<ItemStack> INFESTED_CHISELED_STONE_BRICKS;
 

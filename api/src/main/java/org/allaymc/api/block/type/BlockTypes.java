@@ -1137,6 +1137,14 @@ public final class BlockTypes {
      */
     public static BlockType<BlockBehavior> CHORUS_FLOWER;
 
+    /**
+     * {@link BlockPropertyTypes#MINECRAFT_CONNECTION_DOWN}
+     * {@link BlockPropertyTypes#MINECRAFT_CONNECTION_EAST}
+     * {@link BlockPropertyTypes#MINECRAFT_CONNECTION_NORTH}
+     * {@link BlockPropertyTypes#MINECRAFT_CONNECTION_SOUTH}
+     * {@link BlockPropertyTypes#MINECRAFT_CONNECTION_UP}
+     * {@link BlockPropertyTypes#MINECRAFT_CONNECTION_WEST}
+     */
     public static BlockType<BlockBehavior> CHORUS_PLANT;
 
     public static BlockType<BlockBehavior> CINNABAR;
@@ -1962,6 +1970,11 @@ public final class BlockTypes {
     public static BlockType<BlockBehavior> DIRT_WITH_ROOTS;
 
     /**
+     * {@link BlockPropertyTypes#MINECRAFT_CARDINAL_DIRECTION}
+     */
+    public static BlockType<BlockBehavior> DISC_PRESS;
+
+    /**
      * {@link BlockPropertyTypes#FACING_DIRECTION}
      * {@link BlockPropertyTypes#TRIGGERED_BIT}
      */
@@ -2390,6 +2403,11 @@ public final class BlockTypes {
 
     /**
      * {@link BlockPropertyTypes#AGE_16}
+     * {@link BlockPropertyTypes#MINECRAFT_CONNECTION_EAST}
+     * {@link BlockPropertyTypes#MINECRAFT_CONNECTION_NORTH}
+     * {@link BlockPropertyTypes#MINECRAFT_CONNECTION_SOUTH}
+     * {@link BlockPropertyTypes#MINECRAFT_CONNECTION_UP}
+     * {@link BlockPropertyTypes#MINECRAFT_CONNECTION_WEST}
      */
     public static BlockType<BlockBehavior> FIRE;
 
@@ -2883,6 +2901,18 @@ public final class BlockTypes {
     public static BlockType<BlockBehavior> HORN_CORAL_WALL_FAN;
 
     public static BlockType<BlockBehavior> ICE;
+
+    /**
+     * {@link BlockPropertyTypes#MINECRAFT_BLOCK_FACE}
+     */
+    public static BlockType<BlockBehavior> ICE_CRYSTAL;
+
+    /**
+     * {@link BlockPropertyTypes#ATTACHED_BIT}
+     * {@link BlockPropertyTypes#DRIPSTONE_THICKNESS}
+     * {@link BlockPropertyTypes#HANGING}
+     */
+    public static BlockType<BlockBehavior> ICICLE;
 
     public static BlockType<BlockInfestedBlockBehavior> INFESTED_CHISELED_STONE_BRICKS;
 
@@ -5019,7 +5049,11 @@ public final class BlockTypes {
     public static BlockType<BlockTorchBehavior> REDSTONE_TORCH;
 
     /**
+     * {@link BlockPropertyTypes#REDSTONE_EAST}
+     * {@link BlockPropertyTypes#REDSTONE_NORTH}
      * {@link BlockPropertyTypes#REDSTONE_SIGNAL}
+     * {@link BlockPropertyTypes#REDSTONE_SOUTH}
+     * {@link BlockPropertyTypes#REDSTONE_WEST}
      */
     public static BlockType<BlockBehavior> REDSTONE_WIRE;
 

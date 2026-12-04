@@ -11,8 +11,8 @@ version. In practice, special cases may occur, so do not rely solely on this gui
 
 Use the matching version directory in [AllayMC/BedrockData](https://github.com/AllayMC/BedrockData) when its Endstone
 exports are available. Pin the source commit and copy the files listed below into their runtime or unpacked locations.
-For the 1.26.50 baseline, the source is
-[`1.26.50.5` at `5d5e8cf`](https://github.com/AllayMC/BedrockData/tree/5d5e8cfe2cdf404aedcd5f95596da01cc0ccda7f/1.26.50.5).
+For the 1.26.60 baseline, the source is
+[`1.26.60.6` at `915f9fc`](https://github.com/AllayMC/BedrockData/tree/915f9fc8185af45955c1f8aa9d30abfe52d99384/1.26.60.6).
 
 If a matching export is unavailable, extract the data from the target BDS using **Endstone DevTools**.
 First, update [Endstone](https://github.com/EndstoneMC/endstone/releases) to the latest version.
@@ -104,7 +104,7 @@ Generate using `ItemDataProcessor`, based on `items_raw.json`.
 3. Then run `TrKeyGen` in `codegen`.
 
 The matching [Mojang/bedrock-samples](https://github.com/Mojang/bedrock-samples) release can also supply vanilla texts,
-sound definitions, music definitions, and colormaps. The 1.26.50 baseline uses tag `v1.26.50.4`; biome definitions come
+sound definitions, music definitions, and colormaps. The 1.26.60 baseline uses tag `v1.26.60.5`; biome definitions come
 from [CloudburstMC/Data's 26.50 update](https://github.com/CloudburstMC/Data/commit/a8a4341d7763d6eb8547cff3ca46b4153d60163d).
 
 ## 5. Code Generation (`codegen`)
