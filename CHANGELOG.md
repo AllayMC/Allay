@@ -24,6 +24,9 @@ Unless otherwise specified, any version comparison below is the comparison of th
 
 ### Fixed
 
+- 1.26.50+ clients now receive vanilla data-driven block properties in `StartGamePacket` and vanilla voxel shapes in
+  `VoxelShapesPacket`, restoring missing textures and geometry for wool/concrete slabs and stairs, red shrub, and shelf
+  mushroom.
 - Chorus plants, fire, and redstone wire now compute and refresh their 1.26.60 directional connection properties on
   placement and neighbor updates.
 

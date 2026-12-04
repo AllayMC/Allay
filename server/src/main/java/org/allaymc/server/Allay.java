@@ -21,6 +21,7 @@ import org.allaymc.api.message.TrKeys;
 import org.allaymc.api.registry.DoubleKeyMappedRegistry;
 import org.allaymc.api.registry.Registries;
 import org.allaymc.api.registry.SimpleMappedRegistry;
+import org.allaymc.api.registry.SimpleRegistry;
 import org.allaymc.api.scheduler.Scheduler;
 import org.allaymc.api.server.Server;
 import org.allaymc.api.utils.NBTIO;
@@ -297,6 +298,8 @@ public final class Allay {
         InternalRegistries.BLOCK_TAGS = SimpleMappedRegistry.create(new BlockTagRegistryLoader());
         InternalRegistries.BLOCK_DEFAULT_STATE_HASHES = SimpleMappedRegistry.create(new BlockDefaultStateHashRegistryLoader());
         InternalRegistries.BLOCK_PROPERTY_PROCESSORS = SimpleMappedRegistry.create(new BlockPropertyProcessorRegistryLoader());
+        InternalRegistries.VANILLA_BLOCK_PROPERTIES = SimpleMappedRegistry.create(new VanillaBlockPropertyRegistryLoader());
+        InternalRegistries.VANILLA_VOXEL_SHAPES = SimpleRegistry.create(new VanillaVoxelShapesRegistryLoader());
         Registries.BLOCK_STATE_PALETTE = SimpleMappedRegistry.create(RegistryLoaders.empty(Int2ObjectOpenHashMap::new));
         SimpleMappedRegistry.create(
                 RegistryLoaders.empty(() -> new HashMap<Identifier, BlockType<?>>()),

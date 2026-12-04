@@ -8,12 +8,15 @@ import org.allaymc.api.item.data.ItemTag;
 import org.allaymc.api.item.data.TrimMaterial;
 import org.allaymc.api.item.data.TrimPattern;
 import org.allaymc.api.registry.SimpleMappedRegistry;
+import org.allaymc.api.registry.SimpleRegistry;
 import org.allaymc.api.world.biome.BiomeData;
 import org.allaymc.server.block.data.BlockId;
+import org.allaymc.server.block.data.VanillaVoxelShapesData;
 import org.allaymc.server.block.property.BlockPropertyProcessor;
 import org.allaymc.server.item.data.ItemId;
 import org.allaymc.server.item.type.VanillaItemDefinitionData;
 import org.allaymc.server.world.biome.BiomeId;
+import org.cloudburstmc.protocol.bedrock.data.BlockPropertyData;
 
 import java.util.Map;
 import java.util.Set;
@@ -26,10 +29,11 @@ import java.util.Set;
  * their own mutability rules.
  *
  * <p>
- * {@code TRIM_PATTERNS} and {@code TRIM_MATERIALS} are frozen during protocol
- * initialization so later registry mutations cannot change the advertised trim
- * catalogs. Their values remain shared, and the public registry fields
- * themselves can still be reassigned independently of the frozen instances.
+ * {@code TRIM_PATTERNS}, {@code TRIM_MATERIALS}, {@code VANILLA_BLOCK_PROPERTIES},
+ * and {@code VANILLA_VOXEL_SHAPES} are frozen during protocol initialization so
+ * later registry mutations cannot change the advertised trim, data-driven block,
+ * or voxel-shape catalogs. Their values remain shared, and the public registry
+ * fields themselves can still be reassigned independently of the frozen instances.
  *
  * <p>
  * Bootstrap loads {@code ITEM_DATA} and {@code ITEM_TAGS} before runtime item
@@ -63,6 +67,18 @@ public final class InternalRegistries {
     public static SimpleMappedRegistry<BlockId, Integer> BLOCK_DEFAULT_STATE_HASHES;
     /** Property processors indexed by their corresponding property definitions. */
     public static SimpleMappedRegistry<BlockPropertyType<?>, BlockPropertyProcessor> BLOCK_PROPERTY_PROCESSORS;
+    /**
+     * Vanilla data-driven block property definitions indexed by block identifier.
+     * Protocol v2193 and newer merge these entries with custom block definitions
+     * before advertising them in {@code StartGamePacket}.
+     */
+    public static SimpleMappedRegistry<String, BlockPropertyData> VANILLA_BLOCK_PROPERTIES;
+    /**
+     * Immutable vanilla voxel-shape catalog loaded from bundled resources.
+     * Protocol v2193 and newer encoders read this registry to populate
+     * {@code VoxelShapesPacket} during login.
+     */
+    public static SimpleRegistry<VanillaVoxelShapesData> VANILLA_VOXEL_SHAPES;
 
     /**
      * Vanilla component definitions indexed by generated item identifiers.

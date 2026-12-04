@@ -170,7 +170,7 @@ public abstract class Protocol {
                     encodedBlockDefinitions,
                     createCreativeGroups(),
                     createCreativeItems(),
-                    createCustomBlockProperties(),
+                    createBlockProperties(),
                     createRecipeTable()
             );
             var packetEncoder = Objects.requireNonNull(createEncoder(protocolData), "createEncoder returned null");
@@ -468,6 +468,16 @@ public abstract class Protocol {
                         entry.group().getIndex()
                 ))
                 .toList();
+    }
+
+    /**
+     * Builds the block-property catalog advertised in {@code StartGamePacket}
+     * for this protocol. Protocols before v2193 advertise only custom blocks;
+     * v2193 and newer subclasses override this hook to merge vanilla
+     * data-driven block definitions with custom overrides.
+     */
+    protected List<BlockPropertyData> createBlockProperties() {
+        return createCustomBlockProperties();
     }
 
     /**

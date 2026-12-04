@@ -231,6 +231,8 @@ public final class ProtocolRegistry {
         Registries.PACKS.freeze();
         InternalRegistries.TRIM_PATTERNS.freeze();
         InternalRegistries.TRIM_MATERIALS.freeze();
+        InternalRegistries.VANILLA_BLOCK_PROPERTIES.freeze();
+        InternalRegistries.VANILLA_VOXEL_SHAPES.freeze();
         ((AllayCreativeItemRegistry) Registries.CREATIVE_ITEMS).freeze();
     }
 

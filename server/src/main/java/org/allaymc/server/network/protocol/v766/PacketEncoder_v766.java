@@ -3412,7 +3412,7 @@ public class PacketEncoder_v766 extends PacketEncoder {
         packet.setScenarioId("");
         packet.setOwnerId("");
         packet.getItemDefinitions().addAll(getData().itemDefinitions());
-        packet.getBlockProperties().addAll(getData().customBlockProperties());
+        packet.getBlockProperties().addAll(getData().blockProperties());
         packet.getExperiments().addAll(createExperiments());
         return packet;
     }

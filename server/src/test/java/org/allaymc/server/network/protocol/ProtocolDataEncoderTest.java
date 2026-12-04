@@ -296,7 +296,7 @@ class ProtocolDataEncoderTest {
      * causes the stream lookup to fail instead of returning empty NBT.
      */
     private static NbtMap customBlockDefinition(Protocol protocol) {
-        return protocol.getData().customBlockProperties().stream()
+        return protocol.getData().blockProperties().stream()
                 .filter(property -> property.name().equals("allay_test:custom_definition_block"))
                 .findFirst()
                 .orElseThrow()

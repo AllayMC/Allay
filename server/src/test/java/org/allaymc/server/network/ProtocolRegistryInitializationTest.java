@@ -50,6 +50,8 @@ class ProtocolRegistryInitializationTest {
         assertTrue(Registries.PACKS.isFrozen());
         assertTrue(InternalRegistries.TRIM_PATTERNS.isFrozen());
         assertTrue(InternalRegistries.TRIM_MATERIALS.isFrozen());
+        assertTrue(InternalRegistries.VANILLA_BLOCK_PROPERTIES.isFrozen());
+        assertTrue(InternalRegistries.VANILLA_VOXEL_SHAPES.isFrozen());
         assertThrows(
                 IllegalStateException.class,
                 () -> Registries.BLOCK_STATE_PALETTE.register(Integer.MIN_VALUE, mock(BlockState.class))

@@ -10,12 +10,12 @@ import java.util.List;
 import java.util.Objects;
 
 /**
- * {@code ProtocolData} represents the definitions, creative inventory, custom
- * blocks, and recipe table prepared for one protocol. The constructor copies
+ * {@code ProtocolData} represents the definitions, creative inventory, block
+ * properties, and recipe table prepared for one protocol. The constructor copies
  * {@code itemDefinitions}, {@code blockDefinitions}, {@code creativeGroups},
- * {@code creativeItems}, and {@code customBlockProperties} into unmodifiable
- * list containers. Their element objects and {@code recipeTable} remain shared;
- * this record does not provide a deep snapshot of mutable payloads.
+ * {@code creativeItems}, and {@code blockProperties} into unmodifiable list
+ * containers. Their element objects and {@code recipeTable} remain shared; this
+ * record does not provide a deep snapshot of mutable payloads.
  *
  * @param itemDefinitions item definitions in network order
  *
@@ -25,7 +25,8 @@ import java.util.Objects;
  *
  * @param creativeItems creative inventory entries in network order
  *
- * @param customBlockProperties custom block properties in network order
+ * @param blockProperties advertised block properties in network order (custom
+ * blocks only before v2193, merged with vanilla data-driven blocks from v2193)
  *
  * @param recipeTable encoded recipes and their server-side lookup index
  */
@@ -34,7 +35,7 @@ public record ProtocolData(
         List<BlockDefinition> blockDefinitions,
         List<CreativeItemGroup> creativeGroups,
         List<CreativeItemData> creativeItems,
-        List<BlockPropertyData> customBlockProperties,
+        List<BlockPropertyData> blockProperties,
         RecipeTable recipeTable
 ) {
     /**
@@ -48,7 +49,7 @@ public record ProtocolData(
         blockDefinitions = List.copyOf(Objects.requireNonNull(blockDefinitions, "blockDefinitions"));
         creativeGroups = List.copyOf(Objects.requireNonNull(creativeGroups, "creativeGroups"));
         creativeItems = List.copyOf(Objects.requireNonNull(creativeItems, "creativeItems"));
-        customBlockProperties = List.copyOf(Objects.requireNonNull(customBlockProperties, "customBlockProperties"));
+        blockProperties = List.copyOf(Objects.requireNonNull(blockProperties, "blockProperties"));
         recipeTable = Objects.requireNonNull(recipeTable, "recipeTable");
     }
 }
