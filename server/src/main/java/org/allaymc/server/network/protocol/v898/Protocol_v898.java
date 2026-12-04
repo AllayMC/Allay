@@ -68,6 +68,16 @@ public class Protocol_v898 extends Protocol_v860 {
     }
 
     /**
+     * Selects the 1.21.130 ({@code v898}) item downgrade epoch shared across
+     * v898, NetEase v898, and v924 protocols while inheriting the v844 block
+     * palette.
+     */
+    @Override
+    protected String getItemMappingEpoch() {
+        return "v898";
+    }
+
+    /**
      * Creates the {@code PacketEncoder_v898} implementation using the exact
      * supplied data instance. The enclosing initialization lifecycle verifies
      * this shared identity before publishing the protocol for connection use.

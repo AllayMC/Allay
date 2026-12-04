@@ -36,6 +36,22 @@ public class Protocol_v827 extends Protocol_v819 {
     }
 
     /**
+     * Selects the 1.21.100 ({@code v827}) block-state downgrade epoch.
+     */
+    @Override
+    protected String getBlockMappingEpoch() {
+        return "v827";
+    }
+
+    /**
+     * Selects the 1.21.100 ({@code v827}) item rename and fallback epoch.
+     */
+    @Override
+    protected String getItemMappingEpoch() {
+        return "v827";
+    }
+
+    /**
      * Creates the {@code PacketEncoder_v827} implementation using the exact
      * supplied data instance. The enclosing initialization lifecycle verifies
      * this shared identity before publishing the protocol for connection use.

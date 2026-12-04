@@ -37,6 +37,24 @@ public class Protocol_v2168 extends Protocol_v1001 {
     }
 
     /**
+     * Selects the 1.26.40 ({@code v2168}) block-state downgrade epoch shared by
+     * v2168 and v2169 protocols.
+     */
+    @Override
+    protected String getBlockMappingEpoch() {
+        return "v2168";
+    }
+
+    /**
+     * Selects the 1.26.40 ({@code v2168}) item downgrade epoch shared by v2168
+     * and v2169 protocols.
+     */
+    @Override
+    protected String getItemMappingEpoch() {
+        return "v2168";
+    }
+
+    /**
      * Creates the {@code PacketEncoder_v2168} implementation using the exact
      * supplied data instance. The enclosing initialization lifecycle verifies
      * this shared identity before publishing the protocol for connection use.

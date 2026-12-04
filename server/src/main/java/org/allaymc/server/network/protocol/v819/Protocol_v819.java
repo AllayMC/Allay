@@ -36,6 +36,15 @@ public class Protocol_v819 extends Protocol_v818 {
     }
 
     /**
+     * Selects the 1.21.93 ({@code v819}) item rename and fallback epoch for
+     * v819 and NetEase v819 clients while inheriting the v818 block palette.
+     */
+    @Override
+    protected String getItemMappingEpoch() {
+        return "v819";
+    }
+
+    /**
      * Creates the {@code PacketEncoder_v819} implementation using the exact
      * supplied data instance. The enclosing initialization lifecycle verifies
      * this shared identity before publishing the protocol for connection use.

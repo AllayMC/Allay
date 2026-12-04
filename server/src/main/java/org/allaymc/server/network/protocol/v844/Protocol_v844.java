@@ -52,6 +52,24 @@ public class Protocol_v844 extends Protocol_v827 {
     }
 
     /**
+     * Selects the 1.21.111 ({@code v844}) block-state downgrade epoch shared
+     * across v844 through v924 protocols.
+     */
+    @Override
+    protected String getBlockMappingEpoch() {
+        return "v844";
+    }
+
+    /**
+     * Selects the 1.21.111 ({@code v844}) item downgrade epoch shared across
+     * v844, v859, and v860 protocols.
+     */
+    @Override
+    protected String getItemMappingEpoch() {
+        return "v844";
+    }
+
+    /**
      * Creates the {@code PacketEncoder_v844} implementation using the exact
      * supplied data instance. The enclosing initialization lifecycle verifies
      * this shared identity before publishing the protocol for connection use.

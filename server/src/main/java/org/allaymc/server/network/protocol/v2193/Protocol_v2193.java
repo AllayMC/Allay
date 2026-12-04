@@ -90,6 +90,22 @@ public class Protocol_v2193 extends Protocol_v2169 {
     }
 
     /**
+     * Selects the 1.26.50 ({@code v2193}) block-state downgrade epoch.
+     */
+    @Override
+    protected String getBlockMappingEpoch() {
+        return "v2193";
+    }
+
+    /**
+     * Selects the 1.26.50 ({@code v2193}) item downgrade epoch.
+     */
+    @Override
+    protected String getItemMappingEpoch() {
+        return "v2193";
+    }
+
+    /**
      * Creates the {@code PacketEncoder_v2193} implementation using the exact
      * supplied data instance. The enclosing initialization lifecycle verifies
      * this shared identity before publishing the protocol for connection use.

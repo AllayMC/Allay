@@ -36,6 +36,23 @@ public class Protocol_v818 extends Protocol_v766 {
     }
 
     /**
+     * Selects the 1.21.90 ({@code v818}) block-state downgrade epoch shared by
+     * v818 and v819 protocols.
+     */
+    @Override
+    protected String getBlockMappingEpoch() {
+        return "v818";
+    }
+
+    /**
+     * Selects the 1.21.90 ({@code v818}) item rename and fallback epoch.
+     */
+    @Override
+    protected String getItemMappingEpoch() {
+        return "v818";
+    }
+
+    /**
      * Creates the {@code PacketEncoder_v818} implementation using the exact
      * supplied data instance. The enclosing initialization lifecycle verifies
      * this shared identity before publishing the protocol for connection use.

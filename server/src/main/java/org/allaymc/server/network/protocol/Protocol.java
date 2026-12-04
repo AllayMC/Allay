@@ -1,6 +1,7 @@
 package org.allaymc.server.network.protocol;
 
 import it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap;
+import it.unimi.dsi.fastutil.ints.IntOpenHashSet;
 import org.allaymc.api.block.data.BlockTags;
 import org.allaymc.api.block.data.TintMethod;
 import org.allaymc.api.block.property.type.BlockPropertyType;
@@ -110,6 +111,18 @@ public abstract class Protocol {
      */
     private DefinitionRegistry<BlockDefinition> blockDefinitionRegistry;
     /**
+     * {@code blockMapping} holds the cross-version block-state hash downgrade
+     * mapping loaded during {@code initialize}. It resets to {@code IDENTITY}
+     * if initialization fails.
+     */
+    private ProtocolBlockMapping blockMapping = ProtocolBlockMapping.IDENTITY;
+    /**
+     * {@code itemMapping} holds the cross-version item rename and fallback
+     * mapping loaded during {@code initialize}. It resets to {@code IDENTITY}
+     * if initialization fails.
+     */
+    private ProtocolItemMapping itemMapping = ProtocolItemMapping.IDENTITY;
+    /**
      * {@code initialized} publishes completion after every required component
      * has been assigned. Guarded accessors read this volatile flag before
      * exposing initialization results to other threads.
@@ -151,27 +164,35 @@ public abstract class Protocol {
         registerProcessors(registry);
         registry.freeze();
 
-        var encodedItemDefinitions = createItemDefinitions();
-        var itemDefinitions = SimpleDefinitionRegistry.<ItemDefinition>builder()
-                .addAll(encodedItemDefinitions)
-                .build();
-        var encodedBlockDefinitions = createBlockDefinitions();
-        var blockDefinitions = SimpleDefinitionRegistry.<BlockDefinition>builder()
-                .addAll(encodedBlockDefinitions)
-                .build();
+        var loadedBlockMapping = ProtocolMappingLoader.loadBlockMapping(getBlockMappingEpoch());
+        var loadedItemMapping = ProtocolMappingLoader.loadItemMapping(getItemMappingEpoch());
+        this.blockMapping = loadedBlockMapping;
+        this.itemMapping = loadedItemMapping;
 
-        // Publish definitions internally before dependent hooks so creative
-        // items and recipes resolve identities from the same protocol inputs.
-        this.itemDefinitionRegistry = itemDefinitions;
-        this.blockDefinitionRegistry = blockDefinitions;
         try {
+            var encodedItemDefinitions = createItemDefinitions();
+            var itemDefinitions = SimpleDefinitionRegistry.<ItemDefinition>builder()
+                    .addAll(encodedItemDefinitions)
+                    .build();
+            var encodedBlockDefinitions = createBlockDefinitions();
+            var blockDefinitions = SimpleDefinitionRegistry.<BlockDefinition>builder()
+                    .addAll(encodedBlockDefinitions)
+                    .build();
+
+            // Publish definitions internally before dependent hooks so creative
+            // items and recipes resolve identities from the same protocol inputs.
+            this.itemDefinitionRegistry = itemDefinitions;
+            this.blockDefinitionRegistry = blockDefinitions;
+
             var protocolData = new ProtocolData(
                     encodedItemDefinitions,
                     encodedBlockDefinitions,
                     createCreativeGroups(),
                     createCreativeItems(),
                     createBlockProperties(),
-                    createRecipeTable()
+                    createRecipeTable(),
+                    loadedBlockMapping,
+                    loadedItemMapping
             );
             var packetEncoder = Objects.requireNonNull(createEncoder(protocolData), "createEncoder returned null");
             if (packetEncoder.getData() != protocolData) {
@@ -189,6 +210,8 @@ public abstract class Protocol {
             // cannot be reversed here.
             this.itemDefinitionRegistry = null;
             this.blockDefinitionRegistry = null;
+            this.blockMapping = ProtocolBlockMapping.IDENTITY;
+            this.itemMapping = ProtocolItemMapping.IDENTITY;
             throw exception;
         }
     }
@@ -210,13 +233,32 @@ public abstract class Protocol {
     protected abstract PacketEncoder createEncoder(ProtocolData data);
 
     /**
+     * Returns the bundled block-mapping epoch identifier for this protocol, or
+     * {@code null} when this protocol matches the server's vanilla block
+     * baseline and uses identity block-state hashes.
+     */
+    protected String getBlockMappingEpoch() {
+        return null;
+    }
+
+    /**
+     * Returns the bundled item-mapping epoch identifier for this protocol, or
+     * {@code null} when this protocol matches the server's vanilla item
+     * baseline without renames or fallbacks.
+     */
+    protected String getItemMappingEpoch() {
+        return null;
+    }
+
+    /**
      * Builds item definitions in ascending server runtime-ID order for this
-     * protocol. Each definition uses the registered item identity and selects
-     * vanilla or custom component encoding; subtype overrides may adapt the
-     * resulting format.
+     * protocol, omitting unsupported vanilla items and applying legacy item
+     * identifier renames from {@code itemMapping}. Custom items are always
+     * retained under their registered identifiers.
      */
     protected List<ItemDefinition> createItemDefinitions() {
         return Registries.ITEMS.getContent().values().stream()
+                .filter(itemMapping::isSupported)
                 .sorted(Comparator.comparingInt(org.allaymc.api.item.type.ItemType::getRuntimeId))
                 .map(itemType -> encodeItemDefinition((AllayItemType<?>) itemType))
                 .toList();
@@ -225,10 +267,11 @@ public abstract class Protocol {
     /**
      * Encodes one item using its vanilla definition when available, otherwise
      * its custom definition or an empty {@code NONE} definition. Vanilla
-     * {@code NONE} entries omit component data, while all paths retain the item
-     * type identifier and runtime ID.
+     * {@code NONE} entries omit component data, while all paths retain the
+     * protocol-mapped identifier and server runtime ID.
      */
     private ItemDefinition encodeItemDefinition(AllayItemType<?> itemType) {
+        String networkIdentifier = itemMapping.getNetworkIdentifier(itemType);
         if (!itemType.isCustomItem()) {
             var itemId = ItemId.fromIdentifier(itemType.getIdentifier());
             var vanillaDefinition = InternalRegistries.VANILLA_ITEM_DEFINITIONS.get(itemId);
@@ -238,7 +281,7 @@ public abstract class Protocol {
                 // its declared item format.
                 var components = vanillaDefinition.version() == ItemVersion.NONE ? NbtMap.EMPTY : vanillaDefinition.components();
                 return new SimpleItemDefinition(
-                        itemType.getIdentifier().toString(),
+                        networkIdentifier,
                         itemType.getRuntimeId(),
                         vanillaDefinition.version(),
                         vanillaDefinition.componentBased(),
@@ -255,7 +298,7 @@ public abstract class Protocol {
             return encodeCustomItemDefinition(itemType, customDefinition);
         }
         return new SimpleItemDefinition(
-                itemType.getIdentifier().toString(),
+                networkIdentifier,
                 itemType.getRuntimeId(),
                 ItemVersion.NONE,
                 false,
@@ -421,15 +464,24 @@ public abstract class Protocol {
     }
 
     /**
-     * Builds definitions for every state in the registered block types. Each
-     * definition exposes the state hash as its runtime ID; iteration follows
-     * the source registries and state collections without an explicit sort.
+     * Builds deduplicated client block definitions for every state in the
+     * registered block types after applying {@code blockMapping}. Multiple
+     * downgraded server states that collapse onto the same legacy client hash
+     * emit a single definition so {@code SimpleDefinitionRegistry} rejects no
+     * duplicate runtime IDs.
      */
     protected List<BlockDefinition> createBlockDefinitions() {
-        return Registries.BLOCKS.getContent().values().stream()
-                .flatMap(blockType -> blockType.getAllStates().stream())
-                .map(blockState -> (BlockDefinition) blockState::blockStateHash)
-                .toList();
+        var seenHashes = new IntOpenHashSet();
+        var definitions = new ArrayList<BlockDefinition>();
+        for (var blockType : Registries.BLOCKS.getContent().values()) {
+            for (var blockState : blockType.getAllStates()) {
+                int clientHash = blockMapping.toNetworkHash(blockState);
+                if (seenHashes.add(clientHash)) {
+                    definitions.add(() -> clientHash);
+                }
+            }
+        }
+        return List.copyOf(definitions);
     }
 
     /**
@@ -454,14 +506,17 @@ public abstract class Protocol {
     }
 
     /**
-     * Builds creative entries with their registered group indexes and
-     * protocol-specific item definitions. Entry indexes are increased by one
-     * for the network ID, preserving the client's positive creative-entry
-     * numbering.
+     * Builds creative entries supported by this protocol with their registered
+     * group indexes and protocol-specific item definitions. Entry indexes are
+     * increased by one for the network ID even when unsupported entries are
+     * omitted, so server-side creative selection lookups by
+     * {@code creativeItemNetworkId - 1} remain aligned.
      */
     protected List<CreativeItemData> createCreativeItems() {
-        // Creative network IDs are positive; shift the zero-based entry index.
+        // Creative network IDs are positive; preserve entry.index() + 1 across
+        // filtered protocols so CraftCreativeActionProcessor resolves the exact entry.
         return Registries.CREATIVE_ITEMS.getEntries().stream()
+                .filter(entry -> itemMapping.isSupported(entry.itemStack().getItemType()))
                 .map(entry -> new CreativeItemData(
                         encodeItemStack(entry.itemStack()),
                         entry.index() + 1,
@@ -927,6 +982,9 @@ public abstract class Protocol {
                 .sorted(Comparator.comparing(recipe -> recipe.getIdentifier().toString()))
                 .toList();
         for (var recipe : recipes) {
+            if (!isRecipeSupported(recipe)) {
+                continue;
+            }
             switch (recipe) {
                 case ShapedRecipe shaped -> {
                     int networkId = nextNetworkId++;
@@ -1149,13 +1207,59 @@ public abstract class Protocol {
     }
 
     /**
-     * Encodes a stack using this protocol's prepared item and block registries.
-     * Referenced definitions must exist in these registries; conversion
-     * preserves the stack's applicable network metadata and fails on unresolved
-     * identities.
+     * Returns whether every explicit item ingredient and output referenced by
+     * {@code recipe} is supported by {@code itemMapping} on this protocol. Tag
+     * descriptors remain supported because clients resolve tags locally.
+     */
+    private boolean isRecipeSupported(Recipe recipe) {
+        if (itemMapping.isIdentity()) {
+            return true;
+        }
+        return switch (recipe) {
+            case ShapedRecipe shaped ->
+                    shaped.getKeys().values().stream().allMatch(this::isDescriptorSupported) &&
+                    Arrays.stream(shaped.getOutputs()).allMatch(out -> itemMapping.isSupported(out.getItemType()));
+            case ShapelessRecipe shapeless ->
+                    Arrays.stream(shapeless.getIngredients()).allMatch(this::isDescriptorSupported) &&
+                    Arrays.stream(shapeless.getOutputs()).allMatch(out -> itemMapping.isSupported(out.getItemType()));
+            case SmithingTransformRecipe smithing ->
+                    isDescriptorSupported(smithing.getTemplate()) &&
+                    isDescriptorSupported(smithing.getBase()) &&
+                    isDescriptorSupported(smithing.getAddition()) &&
+                    itemMapping.isSupported(smithing.getOutput().getItemType());
+            case SmithingTrimRecipe smithing ->
+                    isDescriptorSupported(smithing.getTemplate()) &&
+                    isDescriptorSupported(smithing.getBase()) &&
+                    isDescriptorSupported(smithing.getAddition());
+            case FurnaceRecipe furnace ->
+                    isDescriptorSupported(furnace.getIngredient()) &&
+                    itemMapping.isSupported(furnace.getOutput().getItemType());
+            case PotionRecipe potion ->
+                    itemMapping.isSupported(potion.getIngredient().getItemType()) &&
+                    itemMapping.isSupported(potion.getReagent().getItemType()) &&
+                    itemMapping.isSupported(potion.getOutput().getItemType());
+            case ComplexRecipe ignored -> true;
+            default -> true;
+        };
+    }
+
+    /**
+     * Returns whether an ingredient descriptor references only supported items
+     * on this protocol. Non-item descriptors such as tags pass unconditionally.
+     */
+    private boolean isDescriptorSupported(ItemDescriptor descriptor) {
+        if (descriptor instanceof ItemTypeDescriptor itemTypeDescriptor) {
+            return itemMapping.isSupported(itemTypeDescriptor.getItemType());
+        }
+        return true;
+    }
+
+    /**
+     * Encodes a stack using this protocol's prepared item and block registries
+     * together with its cross-version block and item downgrade mappings.
      */
     protected final ItemData encodeItemStack(ItemStack itemStack) {
-        return NetworkHelper.toNetwork(itemStack, itemDefinitionRegistry, blockDefinitionRegistry);
+        return NetworkHelper.toNetwork(itemStack, itemDefinitionRegistry, blockDefinitionRegistry, blockMapping, itemMapping);
     }
 
     /**

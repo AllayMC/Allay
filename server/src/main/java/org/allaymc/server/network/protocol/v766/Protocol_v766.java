@@ -178,6 +178,24 @@ public abstract class Protocol_v766 extends Protocol {
     }
 
     /**
+     * Selects the 1.21.50 ({@code v766}) block-state downgrade epoch for v766
+     * and NetEase v766 clients.
+     */
+    @Override
+    protected String getBlockMappingEpoch() {
+        return "v766";
+    }
+
+    /**
+     * Selects the 1.21.50 ({@code v766}) item rename and fallback epoch for
+     * v766 and NetEase v766 clients.
+     */
+    @Override
+    protected String getItemMappingEpoch() {
+        return "v766";
+    }
+
+    /**
      * Creates the {@code PacketEncoder_v766} implementation using the exact
      * supplied data instance. The enclosing initialization lifecycle verifies
      * this shared identity before publishing the protocol for connection use.

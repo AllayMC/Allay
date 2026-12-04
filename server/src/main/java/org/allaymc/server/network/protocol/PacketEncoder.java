@@ -106,23 +106,32 @@ public abstract class PacketEncoder {
     }
 
     /**
-     * Converts an item stack using this encoder's item and block definitions.
-     * Missing referenced definitions fail conversion, keeping network item
-     * identities tied to the protocol data rather than another version's
-     * registries.
+     * Translates a server-baseline block state to the wire block-state hash
+     * expected by this encoder's target protocol. Protocols matching the server
+     * baseline return {@code blockState.blockStateHash()} directly.
+     */
+    public final int toNetworkBlockStateHash(BlockState blockState) {
+        return data.blockMapping().toNetworkHash(blockState);
+    }
+
+    /**
+     * Converts an item stack using this encoder's item and block definitions
+     * together with its protocol block and item downgrade mappings. Missing
+     * referenced definitions fail conversion, keeping network item identities
+     * tied to the protocol data rather than another version's registries.
      */
     protected final ItemData encodeItemStack(ItemStack itemStack) {
-        return NetworkHelper.toNetwork(itemStack, itemDefinitions, blockDefinitions);
+        return NetworkHelper.toNetwork(itemStack, itemDefinitions, blockDefinitions, data.blockMapping(), data.itemMapping());
     }
 
     /**
      * Converts item stacks in list order using this encoder's definition
-     * registries. The returned list contains converted entries; failure to
-     * resolve any referenced item or block definition propagates from that
-     * conversion.
+     * registries and cross-version downgrade mappings. The returned list
+     * contains converted entries; failure to resolve any referenced item or
+     * block definition propagates from that conversion.
      */
     protected final List<ItemData> encodeItemStacks(List<ItemStack> itemStacks) {
-        return NetworkHelper.toNetwork(itemStacks, itemDefinitions, blockDefinitions);
+        return NetworkHelper.toNetwork(itemStacks, itemDefinitions, blockDefinitions, data.blockMapping(), data.itemMapping());
     }
 
     /**

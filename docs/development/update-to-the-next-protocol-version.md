@@ -162,6 +162,11 @@ table.
 - Send normal gameplay output through the negotiated protocol's `PacketEncoder` and `ProtocolSession`.
 - Add an encoder override where packet fields change. For example, v2168 requires an action on each player-list entry
   and an empty container list for rejected item-stack requests; v2193 requires a default biome in dimension definitions.
+- When advancing the vanilla feature baseline, add any newly introduced blocks or items to
+  `data/resources/unpacked/downgrade_fallbacks.json`, add the previous baseline epoch to
+  `CrossVersionMappingGenerator`, run `./gradlew :data:generateProtocolMappings`, and update
+  `getBlockMappingEpoch()` / `getItemMappingEpoch()` on the previous and new latest `Protocol_v*` classes (keeping the
+  latest baseline on `null` identity mappings).
 
 ## 9. Test and Finalize
 

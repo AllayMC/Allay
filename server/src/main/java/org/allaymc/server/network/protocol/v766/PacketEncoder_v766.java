@@ -582,7 +582,7 @@ public class PacketEncoder_v766 extends PacketEncoder {
      * successful caching still includes the uncached chunk tail such as block
      * entity data.
      */
-    private static LevelChunkPacket createFullLevelChunkPacket(
+    private LevelChunkPacket createFullLevelChunkPacket(
             AllayUnsafeChunk chunk,
             ChunkCache cache,
             UUID playerId,
@@ -603,7 +603,8 @@ public class PacketEncoder_v766 extends PacketEncoder {
             byte[][] allBlobs = new byte[sectionCount + 1][];
             for (int i = 0; i < sectionCount; i++) {
                 allBlobs[i] = ChunkEncoder.encodeSectionBlob(
-                        chunk.getSection(dimensionType.minSectionY() + i)
+                        chunk.getSection(dimensionType.minSectionY() + i),
+                        this::toNetworkBlockStateHash
                 );
             }
             allBlobs[sectionCount] = ChunkEncoder.encodeBiomesBlob(chunk);
@@ -630,7 +631,7 @@ public class PacketEncoder_v766 extends PacketEncoder {
         // path rather than publishing hashes for blobs that admission did not
         // accept.
         packet.setCachingEnabled(false);
-        packet.setData(ChunkEncoder.writeToNetwork(chunk));
+        packet.setData(ChunkEncoder.writeToNetwork(chunk, this::toNetworkBlockStateHash));
         return packet;
     }
 
@@ -670,7 +671,8 @@ public class PacketEncoder_v766 extends PacketEncoder {
         var packet = new UpdateBlockPacket();
         packet.setBlockPosition(NetworkHelper.toNetwork(position));
         packet.setDataLayer(layer);
-        packet.setDefinition(blockState::blockStateHash);
+        int clientBlockHash = toNetworkBlockStateHash(blockState);
+        packet.setDefinition(() -> clientBlockHash);
         packet.getFlags().add(UpdateBlockPacket.Flag.NETWORK);
         return packet;
     }
@@ -714,7 +716,7 @@ public class PacketEncoder_v766 extends PacketEncoder {
      * block definition continues to use the block-state hash, keeping identity
      * independent of registry enumeration order.
      */
-    private static void encodeBlockUpdates(
+    private void encodeBlockUpdates(
             UpdateSubChunkBlocksPacket[] packets,
             Chunk chunk,
             Collection<BlockUpdate> blockUpdates,
@@ -737,9 +739,10 @@ public class PacketEncoder_v766 extends PacketEncoder {
                 packets[index] = packet;
             }
 
+            int clientBlockHash = toNetworkBlockStateHash(update.blockState());
             var entry = new BlockChangeEntry(
                     Vector3i.from(update.x(), update.y(), update.z()),
-                    update.blockState()::blockStateHash,
+                    () -> clientBlockHash,
                     NetworkHelper.BLOCK_UPDATE_NETWORK,
                     -1,
                     BlockChangeEntry.MessageType.NONE
@@ -950,7 +953,7 @@ public class PacketEncoder_v766 extends PacketEncoder {
             }
             case BlockBreakParticle blockBreak -> {
                 packet.setType(LevelEvent.PARTICLE_DESTROY_BLOCK);
-                packet.setData(blockBreak.blockState().blockStateHash());
+                packet.setData(toNetworkBlockStateHash(blockBreak.blockState()));
             }
             case PunchBlockParticle punch -> {
                 packet.setType(switch (Objects.requireNonNull(punch.blockFace())) {
@@ -961,7 +964,7 @@ public class PacketEncoder_v766 extends PacketEncoder {
                     case WEST -> LevelEvent.PARTICLE_BREAK_BLOCK_WEST;
                     case EAST -> LevelEvent.PARTICLE_BREAK_BLOCK_EAST;
                 });
-                packet.setData(punch.blockState().blockStateHash());
+                packet.setData(toNetworkBlockStateHash(punch.blockState()));
             }
             case FlameParticle flame -> {
                 packet.setType(ParticleType.FLAME);
@@ -971,11 +974,11 @@ public class PacketEncoder_v766 extends PacketEncoder {
                 // Combine runtime item identity in the upper bits with item
                 // metadata below it, matching the item-specific particle
                 // payload layout.
+                var originalType = itemBreak.itemStack().getItemType();
+                var wireType = getData().itemMapping().resolveFallback(originalType);
+                int meta = wireType == originalType ? itemBreak.itemStack().getMeta() : 0;
                 packet.setType(ParticleType.ICON_CRACK);
-                packet.setData(
-                        (itemBreak.itemStack().getItemType().getRuntimeId() << 16)
-                        | itemBreak.itemStack().getMeta()
-                );
+                packet.setData((wireType.getRuntimeId() << 16) | meta);
             }
             case SplashParticle splash -> {
                 packet.setType(LevelEvent.PARTICLE_POTION_SPLASH);
@@ -1560,7 +1563,7 @@ public class PacketEncoder_v766 extends PacketEncoder {
      * omitted when unavailable, and unrecognized entity kinds add no further
      * entries.
      */
-    private static void addTypeSpecificMetadata(Entity entity, EntityDataMap metadata) {
+    private void addTypeSpecificMetadata(Entity entity, EntityDataMap metadata) {
         switch (entity) {
             case EntityTnt tnt -> {
                 metadata.setFlag(EntityFlag.IGNITED, true);
@@ -1581,7 +1584,7 @@ public class PacketEncoder_v766 extends PacketEncoder {
             }
             case EntityFallingBlock fallingBlock -> {
                 metadata.setFlag(EntityFlag.FIRE_IMMUNE, true);
-                metadata.put(EntityDataTypes.VARIANT, fallingBlock.getBlockState().blockStateHash());
+                metadata.put(EntityDataTypes.VARIANT, toNetworkBlockStateHash(fallingBlock.getBlockState()));
             }
             case EntityXpOrb xpOrb -> metadata.put(EntityDataTypes.VALUE, xpOrb.getExperienceValue());
             case EntityArrow arrow -> metadata.setFlag(EntityFlag.CRITICAL, arrow.isCritical());
@@ -2389,39 +2392,39 @@ public class PacketEncoder_v766 extends PacketEncoder {
             }
             case DoorSound so -> {
                 packet.setSound(so.open() ? SoundEvent.DOOR_OPEN : SoundEvent.DOOR_CLOSE);
-                packet.setExtraData(so.blockState().blockStateHash());
+                packet.setExtraData(toNetworkBlockStateHash(so.blockState()));
             }
             case ButtonPressSound so -> {
                 packet.setSound(SoundEvent.BUTTON_CLICK_ON);
-                packet.setExtraData(so.blockState().blockStateHash());
+                packet.setExtraData(toNetworkBlockStateHash(so.blockState()));
             }
             case ButtonReleaseSound so -> {
                 packet.setSound(SoundEvent.BUTTON_CLICK_OFF);
-                packet.setExtraData(so.blockState().blockStateHash());
+                packet.setExtraData(toNetworkBlockStateHash(so.blockState()));
             }
             case PressurePlateSound so -> {
                 packet.setSound(so.activated() ? SoundEvent.PRESSURE_PLATE_CLICK_ON : SoundEvent.PRESSURE_PLATE_CLICK_OFF);
-                packet.setExtraData(so.blockState().blockStateHash());
+                packet.setExtraData(toNetworkBlockStateHash(so.blockState()));
             }
             case TrapdoorSound so -> {
                 packet.setSound(so.open() ? SoundEvent.TRAPDOOR_OPEN : SoundEvent.TRAPDOOR_CLOSE);
-                packet.setExtraData(so.blockState().blockStateHash());
+                packet.setExtraData(toNetworkBlockStateHash(so.blockState()));
             }
             case FenceGateSound so -> {
                 packet.setSound(so.open() ? SoundEvent.FENCE_GATE_OPEN : SoundEvent.FENCE_GATE_CLOSE);
-                packet.setExtraData(so.blockState().blockStateHash());
+                packet.setExtraData(toNetworkBlockStateHash(so.blockState()));
             }
             case BlockPlaceSound so -> {
                 packet.setSound(SoundEvent.PLACE);
-                packet.setExtraData(so.blockState().blockStateHash());
+                packet.setExtraData(toNetworkBlockStateHash(so.blockState()));
             }
             case BlockBreakingSound so -> {
                 packet.setSound(SoundEvent.HIT);
-                packet.setExtraData(so.blockState().blockStateHash());
+                packet.setExtraData(toNetworkBlockStateHash(so.blockState()));
             }
             case ItemUseOnBlockSound so -> {
                 packet.setSound(SoundEvent.ITEM_USE_ON);
-                packet.setExtraData(so.blockState().blockStateHash());
+                packet.setExtraData(toNetworkBlockStateHash(so.blockState()));
             }
             case AttackSound so -> {
                 packet.setIdentifier("minecraft:player");
@@ -2489,7 +2492,7 @@ public class PacketEncoder_v766 extends PacketEncoder {
             }
             case RespawnAnchorChargeSound so -> {
                 packet.setSound(SoundEvent.RESPAWN_ANCHOR_CHARGE);
-                packet.setExtraData(so.blockState().blockStateHash());
+                packet.setExtraData(toNetworkBlockStateHash(so.blockState()));
             }
             case ChiseledBookshelfSound so -> {
                 PlaySoundPacket playSound = new PlaySoundPacket();

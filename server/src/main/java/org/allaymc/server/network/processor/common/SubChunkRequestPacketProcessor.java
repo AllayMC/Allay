@@ -361,7 +361,8 @@ public class SubChunkRequestPacketProcessor extends PacketProcessor<SubChunkRequ
                 blockEntityBytesHolder[0] = null;
             } else {
                 resultHolder[0] = SubChunkRequestResult.SUCCESS;
-                sectionBlobHolder[0] = ChunkEncoder.encodeSectionBlob(subChunk);
+                var encoder = ((AllayPlayer) player).getProtocol().getEncoder();
+                sectionBlobHolder[0] = ChunkEncoder.encodeSectionBlob(subChunk, encoder::toNetworkBlockStateHash);
 
                 var blockEntities = chunk.getSectionBlockEntities(sectionY);
                 if (!blockEntities.isEmpty()) {

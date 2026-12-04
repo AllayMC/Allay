@@ -37,6 +37,24 @@ public class Protocol_v2225 extends Protocol_v2193 {
     }
 
     /**
+     * Returns {@code null} so v2225 matches the server's 1.26.60 block baseline
+     * using identity block-state hashes without map lookups.
+     */
+    @Override
+    protected String getBlockMappingEpoch() {
+        return null;
+    }
+
+    /**
+     * Returns {@code null} so v2225 matches the server's 1.26.60 item baseline
+     * without renames or fallbacks.
+     */
+    @Override
+    protected String getItemMappingEpoch() {
+        return null;
+    }
+
+    /**
      * Creates the {@code PacketEncoder_v2225} implementation using the exact
      * supplied data instance. The enclosing initialization lifecycle verifies
      * this shared identity before publishing the protocol for connection use.

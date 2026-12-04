@@ -26,6 +26,8 @@ import org.allaymc.api.world.biome.BiomeTag;
 import org.allaymc.api.world.biome.BiomeType;
 import org.allaymc.api.world.gamerule.GameRule;
 import org.allaymc.server.entity.data.EntityId;
+import org.allaymc.server.network.protocol.ProtocolBlockMapping;
+import org.allaymc.server.network.protocol.ProtocolItemMapping;
 import org.allaymc.server.world.biome.CustomBiomeIdAllocator;
 import org.cloudburstmc.protocol.bedrock.data.GameRuleData;
 import org.cloudburstmc.protocol.bedrock.data.GameType;
@@ -251,11 +253,8 @@ public final class NetworkHelper {
     }
 
     /**
-     * Encodes an item stack using definitions from the target protocol.
-     * Air uses the protocol air payload with the target item definition.
-     * Other stacks retain count, metadata, extra data, and network identity;
-     * missing required item or block definitions fail instead of selecting a
-     * different registered value.
+     * Encodes an item stack using definitions from the target protocol without
+     * cross-version block or item downgrading.
      *
      * @param itemStack the server-side item stack
      * @param itemDefinitions the target protocol's item definitions
@@ -268,6 +267,39 @@ public final class NetworkHelper {
             DefinitionRegistry<ItemDefinition> itemDefinitions,
             DefinitionRegistry<BlockDefinition> blockDefinitions
     ) {
+        return toNetwork(
+                itemStack,
+                itemDefinitions,
+                blockDefinitions,
+                ProtocolBlockMapping.IDENTITY,
+                ProtocolItemMapping.IDENTITY
+        );
+    }
+
+    /**
+     * Encodes an item stack using definitions and cross-version downgrade
+     * mappings from the target protocol. Air uses the protocol air payload with
+     * the target item definition. Unsupported vanilla items resolve to their
+     * configured fallback item definition and fallback block state (with damage
+     * reset to zero) while retaining stack count, extra tag, and network
+     * identity; supported items retain their own metadata and map any attached
+     * block state through {@code blockMapping}.
+     *
+     * @param itemStack the server-side item stack
+     * @param itemDefinitions the target protocol's item definitions
+     * @param blockDefinitions the target protocol's block definitions
+     * @param blockMapping server-to-client block-state hash downgrade mapping
+     * @param itemMapping server-to-client item rename and fallback mapping
+     * @return the network item data
+     * @throws IllegalStateException if a required definition is missing
+     */
+    public static ItemData toNetwork(
+            ItemStack itemStack,
+            DefinitionRegistry<ItemDefinition> itemDefinitions,
+            DefinitionRegistry<BlockDefinition> blockDefinitions,
+            ProtocolBlockMapping blockMapping,
+            ProtocolItemMapping itemMapping
+    ) {
         var itemType = itemStack.getItemType();
         if (itemType == ItemTypes.AIR) {
             return ItemData.AIR.toBuilder()
@@ -275,18 +307,29 @@ public final class NetworkHelper {
                     .build();
         }
 
-        var blockState = itemStack.toBlockState();
-        var blockDefinition = blockState == null ? null : blockDefinitions.getDefinition(blockState.blockStateHash());
-        if (blockState != null && blockDefinition == null) {
-            throw new IllegalStateException("Missing block definition for state " + blockState.blockStateHash());
+        boolean downgraded = !itemMapping.isSupported(itemType);
+        ItemType<?> wireItemType = downgraded ? itemMapping.resolveFallback(itemType) : itemType;
+        var blockState = downgraded
+                ? (wireItemType.getBlockType() == null ? null : wireItemType.getBlockType().getDefaultState())
+                : itemStack.toBlockState();
+        int damage = downgraded ? 0 : itemStack.getMeta();
+
+        BlockDefinition blockDefinition = null;
+        if (blockState != null) {
+            int clientBlockHash = blockMapping.toNetworkHash(blockState);
+            blockDefinition = blockDefinitions.getDefinition(clientBlockHash);
+            if (blockDefinition == null) {
+                throw new IllegalStateException("Missing block definition for state " + clientBlockHash);
+            }
         }
+
         var extraTag = itemStack.saveExtraTag();
         return ItemData
                 .builder()
-                .definition(getItemDefinition(itemType, itemDefinitions))
+                .definition(getItemDefinition(wireItemType, itemDefinitions))
                 .blockDefinition(blockDefinition)
                 .count(itemStack.getCount())
-                .damage(itemStack.getMeta())
+                .damage(damage)
                 // Like BDS, an item without extra data is sent without NBT.
                 // With an empty compound, 1.26.50 clients draw no held model
                 // for flat block items such as ladders, iron bars, and string.
@@ -294,13 +337,11 @@ public final class NetworkHelper {
                 .usingNetId(itemStack.hasUniqueId())
                 .netId(itemStack.getUniqueId())
                 .build();
-
     }
 
     /**
-     * Encodes item stacks in input order using the target protocol's definitions.
-     * The returned list is unmodifiable, and an encoding failure terminates the
-     * conversion rather than returning a partially populated result.
+     * Encodes item stacks in input order using the target protocol's
+     * definitions without cross-version downgrading.
      *
      * @param items the server-side item stacks
      * @param itemDefinitions the target protocol's item definitions
@@ -312,7 +353,38 @@ public final class NetworkHelper {
             DefinitionRegistry<ItemDefinition> itemDefinitions,
             DefinitionRegistry<BlockDefinition> blockDefinitions
     ) {
-        return items.stream().map(item -> toNetwork(item, itemDefinitions, blockDefinitions)).toList();
+        return toNetwork(
+                items,
+                itemDefinitions,
+                blockDefinitions,
+                ProtocolBlockMapping.IDENTITY,
+                ProtocolItemMapping.IDENTITY
+        );
+    }
+
+    /**
+     * Encodes item stacks in input order using the target protocol's
+     * definitions and cross-version downgrade mappings. The returned list is
+     * unmodifiable, and an encoding failure terminates the conversion rather
+     * than returning a partially populated result.
+     *
+     * @param items the server-side item stacks
+     * @param itemDefinitions the target protocol's item definitions
+     * @param blockDefinitions the target protocol's block definitions
+     * @param blockMapping server-to-client block-state hash downgrade mapping
+     * @param itemMapping server-to-client item rename and fallback mapping
+     * @return the encoded item data in input order
+     */
+    public static List<ItemData> toNetwork(
+            List<ItemStack> items,
+            DefinitionRegistry<ItemDefinition> itemDefinitions,
+            DefinitionRegistry<BlockDefinition> blockDefinitions,
+            ProtocolBlockMapping blockMapping,
+            ProtocolItemMapping itemMapping
+    ) {
+        return items.stream()
+                .map(item -> toNetwork(item, itemDefinitions, blockDefinitions, blockMapping, itemMapping))
+                .toList();
     }
 
     /**

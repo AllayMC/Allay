@@ -59,13 +59,14 @@ class ProtocolRegistryInitializationTest {
     }
 
     /**
-     * Reads the initialized international protocol's cached domain data. Definition
-     * and creative-content counts must match their registries, and recipe entries
-     * must retain the registered recipe objects rather than detached replacements.
+     * Reads the initialized latest international protocol's cached domain data.
+     * Definition and creative-content counts on the baseline protocol must match
+     * their registries, and recipe entries must retain the registered recipe
+     * objects rather than detached replacements.
      */
     @Test
     void protocolCachesAreBuiltFromRegisteredDomainObjects() {
-        var protocol = ProtocolRegistry.getDefault().resolve(ClientVariant.INTERNATIONAL, 975);
+        var protocol = ProtocolRegistry.getDefault().getLatest(ClientVariant.INTERNATIONAL);
         var data = protocol.getData();
 
         assertEquals(Registries.ITEMS.getContent().size(), data.itemDefinitions().size());

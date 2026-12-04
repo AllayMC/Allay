@@ -56,6 +56,22 @@ public class Protocol_v944 extends Protocol_v924 {
     }
 
     /**
+     * Selects the 1.26.10 ({@code v944}) block-state downgrade epoch.
+     */
+    @Override
+    protected String getBlockMappingEpoch() {
+        return "v944";
+    }
+
+    /**
+     * Selects the 1.26.10 ({@code v944}) item downgrade epoch.
+     */
+    @Override
+    protected String getItemMappingEpoch() {
+        return "v944";
+    }
+
+    /**
      * Creates the {@code PacketEncoder_v944} implementation using the exact
      * supplied data instance. The enclosing initialization lifecycle verifies
      * this shared identity before publishing the protocol for connection use.

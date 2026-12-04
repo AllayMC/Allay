@@ -45,6 +45,8 @@ Unless otherwise specified, any version comparison below is the comparison of th
 - Fences, glass panes, iron bars, copper bars, and tripwire now compute and refresh their horizontal
   `minecraft:connection_*` properties on placement and neighbor updates, and walls now connect symmetrically to copper
   bars.
+- Older Bedrock clients (pre-1.26.60, down to 1.21.90 and NetEase 1.21.50) now receive downgraded block-state hashes,
+  legacy item renames, fallback item stacks, and filtered creative/recipe catalogs derived from `StateUpdater` mappings.
 
 # 0.15.0 (API 0.30.0) - 2026/12/1
 

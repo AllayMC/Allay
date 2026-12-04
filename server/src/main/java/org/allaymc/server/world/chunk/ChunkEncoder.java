@@ -10,6 +10,8 @@ import org.allaymc.api.world.biome.BiomeType;
 import org.allaymc.server.datastruct.palette.Palette;
 import org.cloudburstmc.nbt.NbtUtils;
 
+import java.util.function.ToIntFunction;
+
 /**
  * {@code ChunkEncoder} encodes
  * chunk sections, biomes, and block entities into Bedrock network
@@ -32,15 +34,26 @@ import org.cloudburstmc.nbt.NbtUtils;
 public final class ChunkEncoder {
     /**
      * Returns a full chunk payload whose allocated buffer must be released by
-     * its consumer. Callers must stabilize chunk data during encoding; an outer
-     * failure is logged, releases partial output, and returns the shared empty
-     * buffer. Block-entity failures are handled internally and may instead
-     * leave partial NBT in the result.
+     * its consumer, using baseline block-state hashes. Callers must stabilize
+     * chunk data during encoding; an outer failure is logged, releases partial
+     * output, and returns the shared empty buffer.
      */
     public static ByteBuf writeToNetwork(AllayUnsafeChunk chunk) {
+        return writeToNetwork(chunk, BlockState::blockStateHash);
+    }
+
+    /**
+     * Returns a full chunk payload encoded with {@code blockStateHashMapper}
+     * whose allocated buffer must be released by its consumer. Callers must
+     * stabilize chunk data during encoding; an outer failure is logged,
+     * releases partial output, and returns the shared empty buffer.
+     * Block-entity failures are handled internally and may instead leave
+     * partial NBT in the result.
+     */
+    public static ByteBuf writeToNetwork(AllayUnsafeChunk chunk, ToIntFunction<BlockState> blockStateHashMapper) {
         var byteBuf = ByteBufAllocator.DEFAULT.ioBuffer();
         try {
-            writeBlocks(chunk, byteBuf);
+            writeBlocks(chunk, byteBuf, blockStateHashMapper);
             writeBiomes(chunk, byteBuf);
             // This encoder emits no border-block entries, but their count still
             // terminates the biome portion of the payload expected by the client.
@@ -81,12 +94,25 @@ public final class ChunkEncoder {
 
     /**
      * Appends one section's version, layer count, absolute Y offset, and block
-     * palettes to the supplied buffer. The buffer remains caller-owned, and
-     * callers must stabilize section palettes while encoding. The section must
-     * contain exactly {@code AllayChunkSection.LAYER_COUNT} block palettes because the header uses
-     * that constant while the loop writes every supplied array entry.
+     * palettes using baseline block-state hashes.
      */
     public static void writeToNetwork(AllayChunkSection section, ByteBuf byteBuf) {
+        writeToNetwork(section, byteBuf, BlockState::blockStateHash);
+    }
+
+    /**
+     * Appends one section's version, layer count, absolute Y offset, and block
+     * palettes encoded through {@code blockStateHashMapper} to the supplied
+     * buffer. The buffer remains caller-owned, and callers must stabilize
+     * section palettes while encoding. The section must contain exactly
+     * {@code AllayChunkSection.LAYER_COUNT} block palettes because the header
+     * uses that constant while the loop writes every supplied array entry.
+     */
+    public static void writeToNetwork(
+            AllayChunkSection section,
+            ByteBuf byteBuf,
+            ToIntFunction<BlockState> blockStateHashMapper
+    ) {
         byteBuf.writeByte(AllayChunkSection.CURRENT_CHUNK_SECTION_VERSION);
         // The header advertises LAYER_COUNT even though the loop consumes the entire
         // supplied array, so callers must keep its length consistent with that count.
@@ -96,19 +122,31 @@ public final class ChunkEncoder {
         byteBuf.writeByte(section.sectionY());
 
         for (var blockLayer : section.blockLayers()) {
-            blockLayer.writeToNetwork(byteBuf, BlockState::blockStateHash, null);
+            blockLayer.writeToNetwork(byteBuf, blockStateHashMapper::applyAsInt, null);
         }
     }
 
     /**
      * Returns an independent byte array containing one section's block payload
-     * without block entities. The temporary buffer is released even when
-     * encoding fails; callers must stabilize the section during access.
+     * encoded with baseline block-state hashes and without block entities.
      */
     public static byte[] encodeSectionBlob(AllayChunkSection section) {
+        return encodeSectionBlob(section, BlockState::blockStateHash);
+    }
+
+    /**
+     * Returns an independent byte array containing one section's block payload
+     * encoded through {@code blockStateHashMapper} without block entities. The
+     * temporary buffer is released even when encoding fails; callers must
+     * stabilize the section during access.
+     */
+    public static byte[] encodeSectionBlob(
+            AllayChunkSection section,
+            ToIntFunction<BlockState> blockStateHashMapper
+    ) {
         var byteBuf = ByteBufAllocator.DEFAULT.ioBuffer();
         try {
-            writeToNetwork(section, byteBuf);
+            writeToNetwork(section, byteBuf, blockStateHashMapper);
             byte[] data = new byte[byteBuf.readableBytes()];
             byteBuf.readBytes(data);
             return data;
@@ -159,13 +197,18 @@ public final class ChunkEncoder {
 
     /**
      * Appends sections in ascending absolute Y order across the dimension's
-     * complete vertical range. The supplied buffer remains caller-owned, and
-     * all section data must remain stable throughout traversal.
+     * complete vertical range using {@code blockStateHashMapper}. The supplied
+     * buffer remains caller-owned, and all section data must remain stable
+     * throughout traversal.
      */
-    private static void writeBlocks(AllayUnsafeChunk chunk, ByteBuf byteBuf) {
+    private static void writeBlocks(
+            AllayUnsafeChunk chunk,
+            ByteBuf byteBuf,
+            ToIntFunction<BlockState> blockStateHashMapper
+    ) {
         var dimensionType = chunk.getDimensionType();
         for (int i = dimensionType.minSectionY(); i <= dimensionType.maxSectionY(); i++) {
-            ChunkEncoder.writeToNetwork(chunk.getSection(i), byteBuf);
+            ChunkEncoder.writeToNetwork(chunk.getSection(i), byteBuf, blockStateHashMapper);
         }
     }
 

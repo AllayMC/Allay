@@ -36,6 +36,22 @@ public class Protocol_v1001 extends Protocol_v975 {
     }
 
     /**
+     * Selects the 1.26.30 ({@code v1001}) block-state downgrade epoch.
+     */
+    @Override
+    protected String getBlockMappingEpoch() {
+        return "v1001";
+    }
+
+    /**
+     * Selects the 1.26.30 ({@code v1001}) item downgrade epoch.
+     */
+    @Override
+    protected String getItemMappingEpoch() {
+        return "v1001";
+    }
+
+    /**
      * Creates the {@code PacketEncoder_v1001} implementation using the exact
      * supplied data instance. The enclosing initialization lifecycle verifies
      * this shared identity before publishing the protocol for connection use.
