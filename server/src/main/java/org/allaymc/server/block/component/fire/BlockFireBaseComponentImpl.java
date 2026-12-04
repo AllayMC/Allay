@@ -20,31 +20,38 @@ import org.allaymc.api.eventbus.event.block.PortalCreateEvent;
 import org.allaymc.api.eventbus.event.entity.EntityCombustEvent;
 import org.allaymc.api.item.ItemStack;
 import org.allaymc.api.math.position.Position3i;
+import org.allaymc.api.world.Dimension;
 import org.allaymc.api.world.data.Weather;
 import org.allaymc.api.world.gamerule.GameRule;
 import org.allaymc.server.block.NetherPortalHelper;
 import org.allaymc.server.block.component.BlockBaseComponentImpl;
 import org.joml.Vector3i;
+import org.joml.Vector3ic;
 
 import java.util.Set;
 import java.util.concurrent.ThreadLocalRandom;
 
-import static org.allaymc.api.block.property.type.BlockPropertyTypes.AGE_16;
+import static org.allaymc.api.block.property.type.BlockPropertyTypes.*;
 
 /**
- * {@code BlockFireBaseComponentImpl} implements ordinary fire survival, age progression,
- * burning, spread, portal creation, and contact effects. Fire schedules its own updates and
- * honors the fire-tick game rule during scheduled progression. Support, nearby combustible
- * blocks, weather exposure, and infinite-burning rules determine whether it fades or
- * continues.
+ * {@code BlockFireBaseComponentImpl} implements ordinary fire survival,
+ * directional attachment states, age progression, burning, spread, portal
+ * creation, and contact effects. Fire schedules its own updates and honors the
+ * fire-tick game rule during scheduled progression. Support, nearby combustible
+ * blocks, weather exposure, and infinite-burning rules determine whether it
+ * fades or continues.
  *
  * <p>
- * Burning and spreading combine source age, target material odds, difficulty, height,
- * humidity, and randomness. Their events govern individual replacement writes, while TNT
- * priming follows a successful burn-odds roll even if the associated burn or ignition event
- * was cancelled. Post-placement portal detection occurs after the fire write so accepted
- * portal filling can replace that position. Contact combustion and direct fire damage are
- * separate effects, so cancelling combustion does not cancel the attack.
+ * Fire seated above a supporting or combustible lower block keeps all five
+ * directional connection flags {@code false}; unsupported side or ceiling fire
+ * enables each face whose neighbor has positive flame odds. Burning and
+ * spreading combine source age, target material odds, difficulty, height,
+ * humidity, and randomness. Their events govern individual replacement writes,
+ * while TNT priming follows a successful burn-odds roll even if the associated
+ * burn or ignition event was cancelled. Post-placement portal detection occurs
+ * before connection refreshes so accepted portal filling is not overwritten.
+ * Contact combustion and direct fire damage are separate effects, so cancelling
+ * combustion does not cancel the attack.
  *
  * @author daoge_cmd
  */
@@ -147,6 +154,17 @@ public class BlockFireBaseComponentImpl extends BlockBaseComponentImpl {
     }
 
     /**
+     * Places ordinary fire after deriving its five directional connection flags
+     * from surrounding neighbors. The result reports whether the dimension
+     * accepted the calculated state write.
+     */
+    @Override
+    public boolean place(Dimension dimension, BlockState blockState, Vector3ic placeBlockPos, PlayerInteractInfo placementInfo) {
+        blockState = withConnections(dimension, placeBlockPos, blockState);
+        return dimension.setBlockState(placeBlockPos.x(), placeBlockPos.y(), placeBlockPos.z(), blockState, placementInfo);
+    }
+
+    /**
      * Dispatches the base placement hook and schedules fire's first delayed update. The hook
      * runs before the block is committed, so this scheduling does not attempt portal filling
      * or spread immediately.
@@ -159,8 +177,9 @@ public class BlockFireBaseComponentImpl extends BlockBaseComponentImpl {
 
     /**
      * Checks the committed fire position for a Nether portal frame after inherited
-     * post-placement handling. A detected interior is passed to a cancellable portal-create
-     * event; only an accepted proposal fills the portal.
+     * post-placement handling, then refreshes directional connection flags when no
+     * portal replaced the fire. A detected interior is passed to a cancellable
+     * portal-create event; only an accepted proposal fills the portal.
      */
     @Override
     public void afterPlaced(Block oldBlock, BlockState newBlockState, PlayerInteractInfo placementInfo) {
@@ -175,14 +194,18 @@ public class BlockFireBaseComponentImpl extends BlockBaseComponentImpl {
             var portalBlocks = shape.getInteriorPositions();
             if (new PortalCreateEvent(dimension, portalBlocks, PortalCreateEvent.CreateReason.FIRE).call()) {
                 shape.fill();
+                return;
             }
         }
+
+        updateConnections(new Block(newBlockState, oldBlock.getPosition(), oldBlock.getLayer()));
     }
 
     /**
      * Dispatches the base neighbor hook and first attempts conversion to soul fire. Ordinary
-     * fire without support or combustible neighbors proposes fading; supported fire schedules
-     * progression only when fire ticks are enabled and no update is already scheduled.
+     * fire without support or combustible neighbors proposes fading; surviving fire refreshes
+     * its directional connection flags and schedules progression only when fire ticks are
+     * enabled and no update is already scheduled.
      */
     @Override
     public void onNeighborUpdate(Block block, Block neighbor, BlockFace face, BlockState oldNeighborState) {
@@ -199,10 +222,62 @@ public class BlockFireBaseComponentImpl extends BlockBaseComponentImpl {
             var event = new BlockFadeEvent(block, BlockTypes.AIR.getDefaultState());
             if (event.call()) {
                 dimension.setBlockState(pos, event.getNewBlockState());
+                return;
             }
-        } else if (dimension.getWorld().getWorldData().<Boolean>getGameRuleValue(GameRule.DO_FIRE_TICK) && !dimension.getBlockUpdateManager().hasScheduledBlockUpdate(pos)) {
+        }
+
+        updateConnections(block);
+
+        if (dimension.getWorld().getWorldData().<Boolean>getGameRuleValue(GameRule.DO_FIRE_TICK) && !dimension.getBlockUpdateManager().hasScheduledBlockUpdate(pos)) {
             dimension.getBlockUpdateManager().scheduleRandomBlockUpdateInDelay(pos, FIRE_SCHEDULED_UPDATE_DELAY);
         }
+    }
+
+    /**
+     * Writes derived fire connection flags only when they differ from the supplied
+     * snapshot. Placement and replacement callbacks stay disabled so refreshing
+     * attachment flags does not retrigger portal checks or duplicate schedules.
+     */
+    private void updateConnections(Block block) {
+        var state = block.getBlockState();
+        var updated = withConnections(block.getDimension(), block.getPosition(), state);
+        if (!updated.equals(state)) {
+            // Attachment flags are derived state, not a new ignition; disable behavior
+            // callbacks so portal checks and scheduled-update hooks are not reentered.
+            block.getDimension().setBlockState(block.getPosition(), updated, block.getLayer(), true, true, false);
+        }
+    }
+
+    /**
+     * Returns an ordinary fire state with its five directional connection flags
+     * derived from adjacent blocks. Fire seated above a supporting or combustible
+     * block clears all five flags; otherwise each non-down face connects when its
+     * neighbor has positive flame odds.
+     */
+    private BlockState withConnections(Dimension dimension, Vector3ic pos, BlockState state) {
+        var downState = dimension.getBlockState(BlockFace.DOWN.offsetPos(pos));
+        if (canSupportFire(downState) || downState.getBlockStateData().flameOdds() > 0) {
+            return state
+                    .setPropertyValue(MINECRAFT_CONNECTION_UP, false)
+                    .setPropertyValue(MINECRAFT_CONNECTION_NORTH, false)
+                    .setPropertyValue(MINECRAFT_CONNECTION_SOUTH, false)
+                    .setPropertyValue(MINECRAFT_CONNECTION_EAST, false)
+                    .setPropertyValue(MINECRAFT_CONNECTION_WEST, false);
+        }
+        return state
+                .setPropertyValue(MINECRAFT_CONNECTION_UP, canFaceCatchFire(dimension, pos, BlockFace.UP))
+                .setPropertyValue(MINECRAFT_CONNECTION_NORTH, canFaceCatchFire(dimension, pos, BlockFace.NORTH))
+                .setPropertyValue(MINECRAFT_CONNECTION_SOUTH, canFaceCatchFire(dimension, pos, BlockFace.SOUTH))
+                .setPropertyValue(MINECRAFT_CONNECTION_EAST, canFaceCatchFire(dimension, pos, BlockFace.EAST))
+                .setPropertyValue(MINECRAFT_CONNECTION_WEST, canFaceCatchFire(dimension, pos, BlockFace.WEST));
+    }
+
+    /**
+     * Returns whether the neighbor on {@code face} has positive flame odds for
+     * fire attachment.
+     */
+    private static boolean canFaceCatchFire(Dimension dimension, Vector3ic pos, BlockFace face) {
+        return dimension.getBlockState(face.offsetPos(pos)).getBlockStateData().flameOdds() > 0;
     }
 
     /**

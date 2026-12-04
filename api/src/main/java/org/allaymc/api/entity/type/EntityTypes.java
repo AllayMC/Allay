@@ -104,6 +104,8 @@ public final class EntityTypes {
 
     public static EntityType<Entity> CREEPER;
 
+    public static EntityType<Entity> CUSHION;
+
     public static EntityType<Entity> DOLPHIN;
 
     public static EntityType<Entity> DONKEY;
@@ -163,6 +165,8 @@ public final class EntityTypes {
     public static EntityType<Entity> HORSE;
 
     public static EntityType<EntityHusk> HUSK;
+
+    public static EntityType<Entity> ICE_BALL;
 
     public static EntityType<Entity> ICE_BOMB;
 

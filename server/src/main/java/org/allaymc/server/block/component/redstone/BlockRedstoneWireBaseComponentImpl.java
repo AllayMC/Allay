@@ -5,6 +5,7 @@ import org.allaymc.api.block.data.BlockFace;
 import org.allaymc.api.block.data.BlockTags;
 import org.allaymc.api.block.dto.Block;
 import org.allaymc.api.block.dto.PlayerInteractInfo;
+import org.allaymc.api.block.property.enums.RedstoneSide;
 import org.allaymc.api.block.type.BlockState;
 import org.allaymc.api.block.type.BlockType;
 import org.allaymc.api.block.type.BlockTypes;
@@ -19,8 +20,7 @@ import org.joml.Vector3ic;
 
 import java.util.*;
 
-import static org.allaymc.api.block.property.type.BlockPropertyTypes.MINECRAFT_CARDINAL_DIRECTION;
-import static org.allaymc.api.block.property.type.BlockPropertyTypes.REDSTONE_SIGNAL;
+import static org.allaymc.api.block.property.type.BlockPropertyTypes.*;
 
 /**
  * {@code BlockRedstoneWireBaseComponentImpl} computes connected dust signals from
@@ -33,11 +33,12 @@ import static org.allaymc.api.block.property.type.BlockPropertyTypes.REDSTONE_SI
  * A network refresh first gathers reachable wires and their non-wire power sources,
  * then starts every candidate signal at zero. Highest-strength entries propagate with
  * one signal unit lost per link, preventing old stored wire levels from sustaining a
- * disconnected network. Changed values are written individually before neighbor
- * notifications are queued; this is a coordinated calculation, not an atomic or
- * simultaneous world update. Output direction is calculated separately from connection
- * faces, including dot and single-endpoint line behavior, and solid neighbors receive
- * second-order notifications when signals change.
+ * disconnected network. Each visited wire refreshes both its signal level and its
+ * four directional side-connection properties before neighbor notifications are
+ * queued; this is a coordinated calculation, not an atomic or simultaneous world
+ * update. Output direction follows the same horizontal connection rules, including
+ * dot and single-endpoint line behavior, and solid neighbors receive second-order
+ * notifications when signals or powered connections change.
  *
  * @author daoge_cmd
  */
@@ -51,10 +52,10 @@ public class BlockRedstoneWireBaseComponentImpl extends BlockBaseComponentImpl {
     }
 
     /**
-     * Places dust only above a full upper support surface and refreshes its wire
-     * network after accepted placement. Direct and conducted-neighbor notifications
-     * follow network evaluation; refused placement returns {@code false} before those
-     * extra operations.
+     * Places dust only above a full upper support surface after deriving its
+     * directional side-connection properties, then refreshes its wire network.
+     * Direct and conducted-neighbor notifications follow network evaluation;
+     * refused placement returns {@code false} before those extra operations.
      */
     @Override
     public boolean place(Dimension dimension, BlockState blockState, Vector3ic placeBlockPos, PlayerInteractInfo placementInfo) {
@@ -63,6 +64,7 @@ public class BlockRedstoneWireBaseComponentImpl extends BlockBaseComponentImpl {
             return false;
         }
 
+        blockState = withConnections(dimension, placeBlockPos, blockState);
         if (!dimension.setBlockState(placeBlockPos.x(), placeBlockPos.y(), placeBlockPos.z(), blockState, placementInfo)) {
             return false;
         }
@@ -71,6 +73,22 @@ public class BlockRedstoneWireBaseComponentImpl extends BlockBaseComponentImpl {
 
         updateNeighborsOnWireChange(dimension, placeBlockPos);
         return true;
+    }
+
+    /**
+     * Forwards the placement callback and refreshes directional side-connection
+     * properties for direct dimension writes. Player placement paths that
+     * already wrote the derived connections perform no extra write here.
+     */
+    @Override
+    public void afterPlaced(Block oldBlock, BlockState newBlockState, PlayerInteractInfo placementInfo) {
+        super.afterPlaced(oldBlock, newBlockState, placementInfo);
+        var updated = withConnections(oldBlock.getDimension(), oldBlock.getPosition(), newBlockState);
+        if (!updated.equals(newBlockState)) {
+            // Direct dimension placements bypass place(); write derived connections
+            // without reentering placement callbacks or triggering redundant updates.
+            oldBlock.getDimension().setBlockState(oldBlock.getPosition(), updated, oldBlock.getLayer(), true, false, false);
+        }
     }
 
     /**
@@ -186,17 +204,27 @@ public class BlockRedstoneWireBaseComponentImpl extends BlockBaseComponentImpl {
             }
         }
 
-        // Apply all calculated values before queuing neighbor callbacks. Those
-        // callbacks then read the refreshed component rather than intermediate propagation candidates.
+        // Apply all calculated signals and derived side connections before queuing
+        // neighbor callbacks so observers read the refreshed component consistently.
         Set<Vector3i> changedPositions = new HashSet<>();
         for (Map.Entry<Vector3i, Integer> entry : newPowerLevels.entrySet()) {
             Vector3i pos = entry.getKey();
             int newPower = entry.getValue();
             int oldPower = wirePositions.get(pos);
 
-            if (newPower != oldPower) {
-                dimension.updateBlockProperty(REDSTONE_SIGNAL, newPower, pos);
-                changedPositions.add(pos);
+            BlockState currentState = dimension.getBlockState(pos);
+            if (!isRedstoneWire(currentState)) {
+                continue;
+            }
+
+            BlockState updatedState = withConnections(dimension, pos, currentState.setPropertyValue(REDSTONE_SIGNAL, newPower));
+            if (!updatedState.equals(currentState)) {
+                // Suppress direct block-behavior and automatic neighbor hooks here;
+                // updateNeighborsOnWireChange below notifies affected circuits once.
+                dimension.setBlockState(pos, updatedState, 0, true, false, false);
+                if (newPower != oldPower || newPower > 0) {
+                    changedPositions.add(pos);
+                }
             }
         }
 
@@ -386,33 +414,70 @@ public class BlockRedstoneWireBaseComponentImpl extends BlockBaseComponentImpl {
     }
 
     /**
-     * Returns whether a horizontal face connects dust to a neighboring wire or accepted
-     * component. Same-level dust connects immediately. A neighboring repeater connects
-     * only along its input-output axis, while the component connection tag handles
-     * other explicitly accepted types.
-     *
-     * <p>
-     * If no same-level source matches, slope checks inspect dust above or below the
-     * adjacent block. Upward links require that block's full upper surface and an
-     * unblocked space above this wire. Downward links require a non-obstructing
-     * neighbor; both obstruction tests require solidity and opacity together.
+     * Returns whether a horizontal face connects dust to a neighboring wire or
+     * accepted component. This predicate delegates to
+     * {@code calculateSideConnection} so power routing and stored side-connection
+     * states share the same horizontal and slope rules.
      */
     protected boolean isConnectedTo(Dimension dimension, Vector3ic pos, BlockFace face) {
+        return calculateSideConnection(dimension, pos, face) != RedstoneSide.NONE;
+    }
+
+    /**
+     * Returns a redstone-wire state whose four directional side properties
+     * reflect adjacent wires, slopes, repeaters, and tagged components. A wire
+     * connected along only one axis extends its opposite side to
+     * {@code RedstoneSide.SIDE} to form a straight line, while an isolated wire
+     * leaves all four sides {@code RedstoneSide.NONE}.
+     */
+    protected BlockState withConnections(Dimension dimension, Vector3ic pos, BlockState state) {
+        var north = calculateSideConnection(dimension, pos, BlockFace.NORTH);
+        var south = calculateSideConnection(dimension, pos, BlockFace.SOUTH);
+        var east = calculateSideConnection(dimension, pos, BlockFace.EAST);
+        var west = calculateSideConnection(dimension, pos, BlockFace.WEST);
+
+        boolean connectedNorthSouth = north != RedstoneSide.NONE || south != RedstoneSide.NONE;
+        boolean connectedEastWest = east != RedstoneSide.NONE || west != RedstoneSide.NONE;
+        // A single-axis line extends to its opposite end so stored side states
+        // match the line-pointing output rule without turning an isolated dot into a cross.
+        if (connectedNorthSouth && !connectedEastWest) {
+            if (north == RedstoneSide.NONE) {
+                north = RedstoneSide.SIDE;
+            }
+            if (south == RedstoneSide.NONE) {
+                south = RedstoneSide.SIDE;
+            }
+        } else if (connectedEastWest && !connectedNorthSouth) {
+            if (east == RedstoneSide.NONE) {
+                east = RedstoneSide.SIDE;
+            }
+            if (west == RedstoneSide.NONE) {
+                west = RedstoneSide.SIDE;
+            }
+        }
+
+        return state
+                .setPropertyValue(REDSTONE_NORTH, north)
+                .setPropertyValue(REDSTONE_SOUTH, south)
+                .setPropertyValue(REDSTONE_EAST, east)
+                .setPropertyValue(REDSTONE_WEST, west);
+    }
+
+    /**
+     * Computes the raw side-connection state toward one horizontal face before
+     * single-axis line extension. Upward dust slopes take priority over flat
+     * solid-component connections when space above this wire is unblocked and the
+     * adjacent block has a full upper surface, producing {@code RedstoneSide.UP}.
+     *
+     * <p>
+     * Same-level dust, axis-aligned repeaters, tagged connecting components, and
+     * unblocked downward dust slopes produce {@code RedstoneSide.SIDE}. All other
+     * configurations return {@code RedstoneSide.NONE}; both view-obstruction tests
+     * require solidity and opacity together.
+     */
+    protected RedstoneSide calculateSideConnection(Dimension dimension, Vector3ic pos, BlockFace face) {
         Vector3ic neighborPos = face.offsetPos(pos);
         BlockState neighborState = dimension.getBlockState(neighborPos);
-
-        if (isRedstoneWire(neighborState)) {
-            return true;
-        }
-
-        if (isRepeater(neighborState)) {
-            BlockFace repeaterFacing = getRepeaterFacing(neighborState);
-            return face == repeaterFacing || face == repeaterFacing.opposite();
-        }
-
-        if (shouldWireConnectTo(neighborState)) {
-            return true;
-        }
 
         var neighborData = neighborState.getBlockStateData();
         boolean neighborCanSupport = neighborData.collisionShape().isFull(BlockFace.UP);
@@ -423,15 +488,28 @@ public class BlockRedstoneWireBaseComponentImpl extends BlockBaseComponentImpl {
 
         if (!aboveBlocks && neighborCanSupport &&
             isRedstoneWire(dimension.getBlockState(neighborPos.x(), neighborPos.y() + 1, neighborPos.z()))) {
-            return true;
+            return RedstoneSide.UP;
+        }
+
+        if (isRedstoneWire(neighborState)) {
+            return RedstoneSide.SIDE;
+        }
+
+        if (isRepeater(neighborState)) {
+            BlockFace repeaterFacing = getRepeaterFacing(neighborState);
+            return (face == repeaterFacing || face == repeaterFacing.opposite()) ? RedstoneSide.SIDE : RedstoneSide.NONE;
+        }
+
+        if (shouldWireConnectTo(neighborState)) {
+            return RedstoneSide.SIDE;
         }
 
         if (!neighborBlocksView &&
             isRedstoneWire(dimension.getBlockState(neighborPos.x(), neighborPos.y() - 1, neighborPos.z()))) {
-            return true;
+            return RedstoneSide.SIDE;
         }
 
-        return false;
+        return RedstoneSide.NONE;
     }
 
     /**

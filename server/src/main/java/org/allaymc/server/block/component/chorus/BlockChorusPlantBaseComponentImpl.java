@@ -3,28 +3,38 @@ package org.allaymc.server.block.component.chorus;
 import org.allaymc.api.block.BlockBehavior;
 import org.allaymc.api.block.data.BlockFace;
 import org.allaymc.api.block.dto.Block;
+import org.allaymc.api.block.dto.PlayerInteractInfo;
 import org.allaymc.api.block.type.BlockState;
 import org.allaymc.api.block.type.BlockType;
 import org.allaymc.api.block.type.BlockTypes;
 import org.allaymc.api.entity.Entity;
 import org.allaymc.api.item.ItemStack;
 import org.allaymc.api.item.type.ItemTypes;
+import org.allaymc.api.world.Dimension;
 import org.allaymc.server.block.component.BlockBaseComponentImpl;
+import org.joml.Vector3ic;
 
 import java.util.Set;
 import java.util.concurrent.ThreadLocalRandom;
 
+import static org.allaymc.api.block.property.type.BlockPropertyTypes.*;
+
 /**
- * {@code BlockChorusPlantBaseComponentImpl} implements chorus-plant support and ordinary fruit
- * drops. Lower chorus plants or end stone provide direct support, while a supported horizontal
- * plant can support a branch only when the current plant is not blocked both above and below.
+ * {@code BlockChorusPlantBaseComponentImpl} implements chorus-plant support,
+ * six-face connection state derivation, and ordinary fruit drops. Lower chorus
+ * plants or end stone provide direct support, while a supported horizontal
+ * plant can support a branch only when the current plant is not blocked both
+ * above and below.
  *
  * <p>
- * Neighbor updates re-evaluate that combined support rule and break unsupported segments
- * through normal block breaking. The sideways case takes precedence once a supported neighbor
- * is found, so the current block's own lower support is not an unconditional override for a
- * vertically blocked branch. Ordinary drops independently choose a fruit with equal
- * probability; silk touch supplies an air item instead of preserving the plant.
+ * Placement and direct post-placement writes derive all six directional
+ * connection properties from neighboring chorus plants, chorus flowers, and
+ * supporting end stone beneath the segment. Neighbor updates re-evaluate the
+ * combined support rule and break unsupported segments before refreshing
+ * connections on surviving blocks; connection writes disable placement
+ * callbacks so reciprocal neighbor notifications settle without oscillation.
+ * Ordinary drops independently choose a fruit with equal probability; silk
+ * touch supplies an air item instead of preserving the plant.
  *
  * @author IWareQ
  */
@@ -37,16 +47,83 @@ public class BlockChorusPlantBaseComponentImpl extends BlockBaseComponentImpl {
     }
 
     /**
-     * Dispatches the base neighbor hook and rechecks the plant's combined direct and sideways
-     * support. Any neighbor face can trigger breaking when the current surrounding states fail
-     * the support predicate.
+     * Places a chorus plant after deriving its six directional connection
+     * properties from surrounding neighbors. The result reports whether the
+     * dimension accepted the calculated state write.
+     */
+    @Override
+    public boolean place(Dimension dimension, BlockState blockState, Vector3ic placeBlockPos, PlayerInteractInfo placementInfo) {
+        blockState = withConnections(dimension, placeBlockPos, blockState);
+        return dimension.setBlockState(placeBlockPos.x(), placeBlockPos.y(), placeBlockPos.z(), blockState, placementInfo);
+    }
+
+    /**
+     * Forwards the placement callback and refreshes connection properties for
+     * direct dimension writes such as chorus flower growth. Placement paths
+     * that already wrote the derived connections perform no extra write.
+     */
+    @Override
+    public void afterPlaced(Block oldBlock, BlockState newBlockState, PlayerInteractInfo placementInfo) {
+        super.afterPlaced(oldBlock, newBlockState, placementInfo);
+        updateConnections(new Block(newBlockState, oldBlock.getPosition(), oldBlock.getLayer()));
+    }
+
+    /**
+     * Dispatches the base neighbor hook, breaks unsupported segments, and
+     * refreshes six-face connections when the segment remains supported. Any
+     * neighbor face can trigger breaking or connection changes.
      */
     @Override
     public void onNeighborUpdate(Block block, Block neighbor, BlockFace face, BlockState oldNeighborState) {
         super.onNeighborUpdate(block, neighbor, face, oldNeighborState);
         if (!canBeSupportedAt(block)) {
             block.breakBlock();
+            return;
         }
+        updateConnections(block);
+    }
+
+    /**
+     * Writes derived connection properties only when they differ from the
+     * supplied block snapshot. Placement and replacement callbacks remain
+     * disabled so this derived state update does not reenter placement hooks.
+     */
+    private void updateConnections(Block block) {
+        var state = block.getBlockState();
+        var updated = withConnections(block.getDimension(), block.getPosition(), state);
+        if (!updated.equals(state)) {
+            // A connection refresh is derived state, not a new placement;
+            // disable behavior callbacks so neighbor updates converge cleanly.
+            block.getDimension().setBlockState(block.getPosition(), updated, block.getLayer(), true, true, false);
+        }
+    }
+
+    /**
+     * Returns a chorus-plant state whose six connection flags reflect adjacent
+     * chorus plants, chorus flowers, and end stone directly underneath. Other
+     * properties on {@code state} are preserved unchanged.
+     */
+    private BlockState withConnections(Dimension dimension, Vector3ic pos, BlockState state) {
+        return state
+                .setPropertyValue(MINECRAFT_CONNECTION_DOWN, canConnectTo(dimension, pos, BlockFace.DOWN))
+                .setPropertyValue(MINECRAFT_CONNECTION_UP, canConnectTo(dimension, pos, BlockFace.UP))
+                .setPropertyValue(MINECRAFT_CONNECTION_NORTH, canConnectTo(dimension, pos, BlockFace.NORTH))
+                .setPropertyValue(MINECRAFT_CONNECTION_SOUTH, canConnectTo(dimension, pos, BlockFace.SOUTH))
+                .setPropertyValue(MINECRAFT_CONNECTION_EAST, canConnectTo(dimension, pos, BlockFace.EAST))
+                .setPropertyValue(MINECRAFT_CONNECTION_WEST, canConnectTo(dimension, pos, BlockFace.WEST));
+    }
+
+    /**
+     * Returns whether a chorus plant connects visually and physically toward
+     * {@code face}. Chorus plants and flowers connect on every face, while end
+     * stone connects only on {@code BlockFace.DOWN}.
+     */
+    private boolean canConnectTo(Dimension dimension, Vector3ic pos, BlockFace face) {
+        var neighborType = dimension.getBlockState(face.offsetPos(pos)).getBlockType();
+        if (neighborType == BlockTypes.CHORUS_PLANT || neighborType == BlockTypes.CHORUS_FLOWER) {
+            return true;
+        }
+        return face == BlockFace.DOWN && neighborType == BlockTypes.END_STONE;
     }
 
     /**

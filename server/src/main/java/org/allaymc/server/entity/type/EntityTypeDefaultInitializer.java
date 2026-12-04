@@ -218,6 +218,12 @@ public final class EntityTypeDefaultInitializer {
                             .vanillaEntity(EntityId.CREEPER)
                             .build();
         }
+        if (EntityTypes.CUSHION == null) {
+            EntityTypes.CUSHION = AllayEntityType
+                            .builder()
+                            .vanillaEntity(EntityId.CUSHION)
+                            .build();
+        }
         if (EntityTypes.DOLPHIN == null) {
             EntityTypes.DOLPHIN = AllayEntityType
                             .builder()
@@ -396,6 +402,12 @@ public final class EntityTypeDefaultInitializer {
             EntityTypes.HUSK = AllayEntityType
                             .builder(EntityHuskImpl.class)
                             .vanillaEntity(EntityId.HUSK)
+                            .build();
+        }
+        if (EntityTypes.ICE_BALL == null) {
+            EntityTypes.ICE_BALL = AllayEntityType
+                            .builder()
+                            .vanillaEntity(EntityId.ICE_BALL)
                             .build();
         }
         if (EntityTypes.ICE_BOMB == null) {

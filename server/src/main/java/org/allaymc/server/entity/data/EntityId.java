@@ -62,6 +62,8 @@ public enum EntityId {
 
     CREEPER("minecraft:creeper"),
 
+    CUSHION("minecraft:cushion"),
+
     DOLPHIN("minecraft:dolphin"),
 
     DONKEY("minecraft:donkey"),
@@ -121,6 +123,8 @@ public enum EntityId {
     HORSE("minecraft:horse"),
 
     HUSK("minecraft:husk"),
+
+    ICE_BALL("minecraft:ice_ball"),
 
     ICE_BOMB("minecraft:ice_bomb"),
 

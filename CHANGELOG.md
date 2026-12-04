@@ -14,12 +14,18 @@ Unless otherwise specified, any version comparison below is the comparison of th
 
 ### Added
 
-- (API) Added the new 1.26.60 vanilla block and item types (`BlockTypes.DISC_PRESS`, `BlockTypes.ICE_CRYSTAL`,
-  `BlockTypes.ICICLE`, `ItemTypes.FROSTBITE_SPAWN_EGG`), vertical connection properties
+- (API) Added the new 1.26.60 vanilla block, item, and entity types (`BlockTypes.DISC_PRESS`, `BlockTypes.ICE_CRYSTAL`,
+  `BlockTypes.ICICLE`, `ItemTypes.DISC_PRESS`, `ItemTypes.ICE_CRYSTAL`, `ItemTypes.ICICLE`,
+  `ItemTypes.FROSTBITE_SPAWN_EGG`, `EntityTypes.CUSHION`, `EntityTypes.ICE_BALL`), vertical connection properties
   (`BlockPropertyTypes.MINECRAFT_CONNECTION_UP`, `BlockPropertyTypes.MINECRAFT_CONNECTION_DOWN`), and redstone wire
   side-connection properties (`BlockPropertyTypes.REDSTONE_NORTH`, `REDSTONE_SOUTH`, `REDSTONE_EAST`, `REDSTONE_WEST`
   using `RedstoneSide`).
 - Updated the vanilla feature baseline to MCBE 1.26.60.
+
+### Fixed
+
+- Chorus plants, fire, and redstone wire now compute and refresh their 1.26.60 directional connection properties on
+  placement and neighbor updates.
 
 # 0.15.0 (API 0.30.0) - 2026/12/1
 

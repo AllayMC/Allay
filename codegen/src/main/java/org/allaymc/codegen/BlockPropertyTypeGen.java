@@ -250,8 +250,9 @@ public class BlockPropertyTypeGen {
              * property. {@code serializationName} containing
              * {@code "wall_connection_type_"} selects
              * {@code WallConnectionType}, {@code "pale_moss_carpet_side_"}
-             * selects {@code PaleMossCarpetSide}, and the directional
-             * {@code "redstone_*"} side properties select {@code RedstoneSide}.
+             * selects {@code PaleMossCarpetSide}, and {@code "redstone_north"},
+             * {@code "redstone_south"}, {@code "redstone_east"}, and
+             * {@code "redstone_west"} select {@code RedstoneSide}.
              * Other names replace namespace separators before Pascal-case
              * conversion, without checking for name collisions.
              */
