@@ -3,14 +3,22 @@ package org.allaymc.api.world.dimension;
 import org.allaymc.api.utils.identifier.Identifier;
 
 /**
- * {@code DimensionType} defines a dimension's identity, inclusive build-height bounds, and
- * environmental behavior switches. Chunk indexing derives section coordinates
- * from those bounds, so implementations must align the minimum to a
- * sixteen-block section start and the maximum to its final block.
+ * {@code DimensionType} defines a dimension's identity, inclusive build-height bounds,
+ * environmental behavior switches, and client cloud-rendering settings. Chunk
+ * indexing derives section coordinates from those bounds, so implementations
+ * must align the minimum to a sixteen-block section start and the maximum to
+ * its final block. Default cloud settings enable rendering at
+ * {@link #DEFAULT_CLOUD_HEIGHT} unless an implementation overrides them.
  *
  * @author daoge_cmd
  */
 public interface DimensionType {
+    /**
+     * {@code DEFAULT_CLOUD_HEIGHT} defines the default cloud-layer height in
+     * block coordinates used by {@link #getCloudHeight()} when cloud rendering
+     * is enabled.
+     */
+    int DEFAULT_CLOUD_HEIGHT = 192;
     /**
      * Returns the numeric identifier assigned to this registered dimension
      * type.
@@ -53,6 +61,26 @@ public interface DimensionType {
      * environmental rules.
      */
     boolean waterEvaporates();
+
+    /**
+     * Returns the cloud-layer height in block coordinates sent to clients that
+     * support dimension cloud configuration. By default, this method returns
+     * {@link #DEFAULT_CLOUD_HEIGHT} when {@link #renderClouds()} is
+     * {@code true} and {@code 0} when cloud rendering is disabled.
+     */
+    default int getCloudHeight() {
+        return renderClouds() ? DEFAULT_CLOUD_HEIGHT : 0;
+    }
+
+    /**
+     * Returns whether clients that support dimension cloud configuration render
+     * clouds in this dimension. By default, cloud rendering is enabled so
+     * implementations that omit this override inherit standard Overworld cloud
+     * visibility.
+     */
+    default boolean renderClouds() {
+        return true;
+    }
 
     /**
      * Returns the number of sixteen-block sections across the inclusive height

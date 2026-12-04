@@ -218,16 +218,18 @@ class PacketEncoderCompatibilityTest {
     /**
      * Temporarily installs dimensions with custom height bounds for recent
      * codecs. Encoded definitions must preserve identity, convert the upper
-     * bound, and carry the expected default biomes where that version includes
-     * them.
+     * bound, carry the expected default biomes starting in v2193, and carry
+     * configured cloud settings starting in v2225.
      */
     @ParameterizedTest
-    @ValueSource(ints = {2168, 2169, 2193})
+    @ValueSource(ints = {2168, 2169, 2193, 2225})
     @SuppressWarnings("unchecked")
     void dimensionDefinitionsEncodeWithCustomBuildHeights(int version) {
         var originalRegistry = Registries.DIMENSIONS;
         var identifiers = List.of("minecraft:overworld", "minecraft:nether", "minecraft:the_end", "allay_test:custom");
         var expectedBiomes = List.of("minecraft:plains", "minecraft:hell", "minecraft:the_end", "minecraft:plains");
+        var expectedCloudHeights = List.of(192, 0, 0, 288);
+        var expectedRenderClouds = List.of(true, false, false, true);
         var dimensions = new java.util.LinkedHashMap<Integer, DimensionType>();
         for (int index = 0; index < identifiers.size(); index++) {
             var dimension = mock(DimensionType.class);
@@ -235,6 +237,8 @@ class PacketEncoderCompatibilityTest {
             when(dimension.getIdentifier()).thenReturn(new Identifier(identifiers.get(index)));
             when(dimension.getMinHeight()).thenReturn(-64);
             when(dimension.getMaxHeight()).thenReturn(511);
+            when(dimension.getCloudHeight()).thenReturn(expectedCloudHeights.get(index));
+            when(dimension.renderClouds()).thenReturn(expectedRenderClouds.get(index));
             dimensions.put(index, dimension);
         }
 
@@ -259,6 +263,12 @@ class PacketEncoderCompatibilityTest {
                 // identity and height values.
                 if (version >= 2193) {
                     assertEquals(expectedBiomes.get(index), definition.defaultBiome());
+                }
+                // Cloud settings appear on the wire starting in v2225; earlier
+                // encoders retain serializer default values for round-trip checks.
+                if (version >= 2225) {
+                    assertEquals(expectedCloudHeights.get(index), definition.cloudHeight());
+                    assertEquals(expectedRenderClouds.get(index), definition.renderClouds());
                 }
             }
             assertPacketEncodes(protocol, packet);

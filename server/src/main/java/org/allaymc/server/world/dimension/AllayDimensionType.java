@@ -7,18 +7,20 @@ import org.allaymc.api.world.dimension.DimensionType;
 
 /**
  * {@code AllayDimensionType} represents a registered dimension identity with
- * aligned inclusive height bounds and fixed environmental behavior switches.
- * The explicitly identified constructor validates registry availability, reserved
- * numeric IDs, duplicate identities, and section alignment before registration.
+ * aligned inclusive height bounds, fixed environmental behavior switches, and
+ * fixed client cloud settings. The explicitly identified constructors validate
+ * registry availability, reserved numeric IDs, duplicate identities, and
+ * section alignment before registration.
  *
  * <p>
- * The custom constructor first asks the persistent allocator for an ID and then
- * performs the same validation, so invalid bounds or a duplicate registration
+ * The custom constructors first ask the persistent allocator for an ID and then
+ * perform the same validation, so invalid bounds or a duplicate registration
  * can leave an allocation recorded even though no type was created. Validation
  * and registration are separate calls rather than one atomic registry
  * transaction; callers must coordinate concurrent registrations. Height bounds
- * determine section indexing, while the behavior flags independently control
- * skylight, bed use, respawn anchors, and water evaporation.
+ * determine section indexing, the environmental flags independently control
+ * skylight, bed use, respawn anchors, and water evaporation, and the cloud
+ * settings independently specify cloud-layer height and cloud visibility.
  *
  * @author daoge_cmd
  */
@@ -45,15 +47,21 @@ public class AllayDimensionType implements DimensionType {
      * of the height bounds.
      */
     protected final boolean hasSkyLight, bedWorks, respawnAnchorWorks, waterEvaporates;
+    /**
+     * Fixed client cloud-layer height in block coordinates.
+     */
+    protected final int cloudHeight;
+    /**
+     * Fixed flag controlling whether clients render clouds in this dimension.
+     */
+    protected final boolean renderClouds;
 
     /**
-     * Creates and registers an explicitly identified dimension after validating
-     * identity and height bounds. The registry must already exist, IDs must be
-     * built-in or within the custom range, and neither ID nor identifier may
-     * already be registered. Height validation completes before field
-     * assignment and registration. These checks do not reserve registry keys
-     * atomically, so callers serialize competing registrations and handle
-     * failures without assuming a partially constructed type was installed.
+     * Creates and registers an explicitly identified dimension using default
+     * cloud settings, enabling cloud rendering at
+     * {@link DimensionType#DEFAULT_CLOUD_HEIGHT}. All identity, reserved-ID,
+     * duplicate-registration, and section-alignment rules from the full
+     * explicit constructor apply.
      */
     public AllayDimensionType(
             int id,
@@ -65,6 +73,44 @@ public class AllayDimensionType implements DimensionType {
             boolean respawnAnchorWorks,
             boolean waterEvaporates
     ) {
+        this(
+                id,
+                identifier,
+                minHeight,
+                maxHeight,
+                hasSkyLight,
+                bedWorks,
+                respawnAnchorWorks,
+                waterEvaporates,
+                DEFAULT_CLOUD_HEIGHT,
+                true
+        );
+    }
+
+    /**
+     * Creates and registers an explicitly identified dimension after validating
+     * identity and height bounds. The registry must already exist, IDs must be
+     * built-in or within the custom range, and neither ID nor identifier may
+     * already be registered. Height validation completes before field
+     * assignment and registration, while {@code cloudHeight} and
+     * {@code renderClouds} are stored as supplied without restricting
+     * {@code cloudHeight} to the build-height range. These checks do not
+     * reserve registry keys atomically, so callers serialize competing
+     * registrations and handle failures without assuming a partially
+     * constructed type was installed.
+     */
+    public AllayDimensionType(
+            int id,
+            Identifier identifier,
+            int minHeight,
+            int maxHeight,
+            boolean hasSkyLight,
+            boolean bedWorks,
+            boolean respawnAnchorWorks,
+            boolean waterEvaporates,
+            int cloudHeight,
+            boolean renderClouds
+    ) {
         validateRegistration(id, identifier);
         validateHeights(minHeight, maxHeight);
         this.id = id;
@@ -75,17 +121,17 @@ public class AllayDimensionType implements DimensionType {
         this.bedWorks = bedWorks;
         this.respawnAnchorWorks = respawnAnchorWorks;
         this.waterEvaporates = waterEvaporates;
+        this.cloudHeight = cloudHeight;
+        this.renderClouds = renderClouds;
         Registries.DIMENSIONS.register(this.id, this.identifier, this);
     }
 
     /**
-     * Creates a custom dimension using the persistent allocator's ID for the
-     * supplied identifier. Allocation occurs before height and
-     * duplicate-registration validation, so a later failure does not undo the
-     * allocator's mapping or save attempt. The same section alignment and
-     * registry rules as explicit construction apply. Callers must initialize
-     * both services and coordinate registration; this constructor does not
-     * provide a combined allocation-and-registration transaction.
+     * Creates a custom dimension using the persistent allocator's ID and
+     * default cloud settings, enabling cloud rendering at
+     * {@link DimensionType#DEFAULT_CLOUD_HEIGHT}. Allocation occurs before
+     * validation, so the same allocator, section-alignment, and registry rules
+     * as the full custom constructor apply.
      */
     public AllayDimensionType(
             Identifier identifier,
@@ -97,6 +143,39 @@ public class AllayDimensionType implements DimensionType {
             boolean waterEvaporates
     ) {
         this(
+                identifier,
+                minHeight,
+                maxHeight,
+                hasSkyLight,
+                bedWorks,
+                respawnAnchorWorks,
+                waterEvaporates,
+                DEFAULT_CLOUD_HEIGHT,
+                true
+        );
+    }
+
+    /**
+     * Creates a custom dimension using the persistent allocator's ID for the
+     * supplied identifier and explicit cloud settings. Allocation occurs before
+     * height and duplicate-registration validation, so a later failure does not
+     * undo the allocator's mapping or save attempt. The same section alignment
+     * and registry rules as explicit construction apply. Callers must
+     * initialize both services and coordinate registration; this constructor
+     * does not provide a combined allocation-and-registration transaction.
+     */
+    public AllayDimensionType(
+            Identifier identifier,
+            int minHeight,
+            int maxHeight,
+            boolean hasSkyLight,
+            boolean bedWorks,
+            boolean respawnAnchorWorks,
+            boolean waterEvaporates,
+            int cloudHeight,
+            boolean renderClouds
+    ) {
+        this(
                 CustomDimensionIdAllocator.getInstance().allocateId(identifier),
                 identifier,
                 minHeight,
@@ -104,7 +183,9 @@ public class AllayDimensionType implements DimensionType {
                 hasSkyLight,
                 bedWorks,
                 respawnAnchorWorks,
-                waterEvaporates
+                waterEvaporates,
+                cloudHeight,
+                renderClouds
         );
     }
 
@@ -218,5 +299,22 @@ public class AllayDimensionType implements DimensionType {
     @Override
     public boolean waterEvaporates() {
         return waterEvaporates;
+    }
+
+    /**
+     * Returns the fixed client cloud-layer height configured for this
+     * dimension.
+     */
+    @Override
+    public int getCloudHeight() {
+        return cloudHeight;
+    }
+
+    /**
+     * Returns whether client cloud rendering is enabled for this dimension.
+     */
+    @Override
+    public boolean renderClouds() {
+        return renderClouds;
     }
 }

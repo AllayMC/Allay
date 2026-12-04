@@ -1,12 +1,12 @@
 package org.allaymc.server.network.protocol.v2193;
 
+import org.allaymc.api.world.dimension.DimensionType;
 import org.allaymc.server.network.protocol.ProtocolData;
 import org.allaymc.server.network.protocol.v2169.PacketEncoder_v2169;
 import org.allaymc.server.registry.InternalRegistries;
 import org.cloudburstmc.nbt.NbtMap;
 import org.cloudburstmc.nbt.NbtType;
 import org.cloudburstmc.protocol.bedrock.data.definitions.DimensionDefinition;
-import org.cloudburstmc.protocol.bedrock.packet.DimensionDataPacket;
 import org.cloudburstmc.protocol.bedrock.packet.JigsawStructureDataPacket;
 import org.cloudburstmc.protocol.bedrock.packet.VoxelShapesPacket;
 
@@ -23,9 +23,9 @@ import java.util.List;
  * must preserve those values because replacing a definition with defaults would
  * change the client's interpretation of the same dimension.
  *
- * <p> {@code encodeDimensionData} rebuilds each inherited definition with its
- * existing fields and chooses a biome from its dimension identifier. Nether and
- * End retain their matching biomes, while other identifiers use
+ * <p> {@code encodeDimensionDefinition} extends each inherited definition with
+ * its existing fields and chooses a biome from its dimension identifier. Nether
+ * and End retain their matching biomes, while other identifiers use
  * {@code "minecraft:plains"}. {@code encodeJigsawStructureData} creates a
  * packet referencing the shared {@code JIGSAW_STRUCTURE_DATA} map; that map
  * supplies the four empty rule collections sent before {@code StartGamePacket}.
@@ -59,25 +59,24 @@ public class PacketEncoder_v2193 extends PacketEncoder_v2169 {
     }
 
     /**
-     * Builds inherited dimension entries with the default-biome identifiers
-     * required by v2193. The returned packet retains its original definition
-     * order, and each replacement definition retains its identifier, height
-     * limits, generator, type, and pack identity.
+     * Extends an inherited dimension definition with the default-biome
+     * identifier required by v2193. The returned definition retains its
+     * inherited identifier, height limits, generator, numeric type, and pack
+     * identity from the parent encoder.
      *
      * <p> {@code "minecraft:nether"} selects {@code "minecraft:hell"}, and
      * {@code "minecraft:the_end"} selects the matching End biome. Every other
      * dimension identifier selects {@code "minecraft:plains"}, including custom
-     * identifiers. Rebuilding each definition preserves the inherited dimension
-     * configuration while supplying the additional field consumed by the v2193
-     * serializer.
+     * identifiers, supplying the additional field consumed by the v2193
+     * serializer without changing the inherited dimension configuration.
      */
     @Override
-    public DimensionDataPacket encodeDimensionData() {
-        var packet = super.encodeDimensionData();
+    protected DimensionDefinition encodeDimensionDefinition(DimensionType dimensionType) {
+        var definition = super.encodeDimensionDefinition(dimensionType);
         // Preserve existing dimension fields while supplying the new biome
         // field; custom identifiers without a special mapping use the plains
         // fallback.
-        packet.getDefinitions().replaceAll(definition -> new DimensionDefinition(
+        return new DimensionDefinition(
                 definition.id(),
                 definition.maximumHeight(),
                 definition.minimumHeight(),
@@ -89,8 +88,7 @@ public class PacketEncoder_v2193 extends PacketEncoder_v2169 {
                     case "minecraft:the_end" -> "minecraft:the_end";
                     default -> "minecraft:plains";
                 }
-        ));
-        return packet;
+        );
     }
 
     /**

@@ -265,26 +265,38 @@ public class PacketEncoder_v766 extends PacketEncoder {
 
     /**
      * Creates dimension definitions for custom dimensions and altered vanilla
-     * bounds. Vanilla dimensions retaining default bounds are omitted; maximum
-     * heights become exclusive, and altered vanilla definitions advertise the
-     * void generator.
+     * bounds. Vanilla dimensions retaining default bounds are omitted; each
+     * qualifying dimension is converted through
+     * {@link #encodeDimensionDefinition(DimensionType)} so newer protocol
+     * encoders can attach version-specific fields directly.
      */
     @Override
     public DimensionDataPacket encodeDimensionData() {
         var packet = new DimensionDataPacket();
         Registries.DIMENSIONS.getContent().m1().values().stream()
                 .filter(PacketEncoder_v766::shouldSendDimensionDefinition)
-                // Dimension definitions use an exclusive upper height, unlike
-                // the inclusive maximum stored by the server dimension type.
-                .map(dimensionType -> new DimensionDefinition(
-                        dimensionType.getIdentifier().toString(),
-                        dimensionType.getMaxHeight() + 1,
-                        dimensionType.getMinHeight(),
-                        getDimensionDefinitionGeneratorType(dimensionType).ordinal(),
-                        dimensionType.getId()
-                ))
+                .map(this::encodeDimensionDefinition)
                 .forEach(packet.getDefinitions()::add);
         return packet;
+    }
+
+    /**
+     * Builds the protocol definition for one qualifying dimension type.
+     * Inclusive maximum height is converted to the exclusive upper bound
+     * expected by Bedrock, altered vanilla dimensions advertise the void
+     * generator, and newer encoder subclasses override this hook to attach
+     * version-specific fields without re-querying the dimension registry.
+     */
+    protected DimensionDefinition encodeDimensionDefinition(DimensionType dimensionType) {
+        // Dimension definitions use an exclusive upper height, unlike
+        // the inclusive maximum stored by the server dimension type.
+        return new DimensionDefinition(
+                dimensionType.getIdentifier().toString(),
+                dimensionType.getMaxHeight() + 1,
+                dimensionType.getMinHeight(),
+                getDimensionDefinitionGeneratorType(dimensionType).ordinal(),
+                dimensionType.getId()
+        );
     }
 
     /**
