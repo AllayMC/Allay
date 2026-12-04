@@ -14,6 +14,8 @@ Unless otherwise specified, any version comparison below is the comparison of th
 
 ### Added
 
+- (API) Added `DimensionType.getCloudHeight()`, `DimensionType.renderClouds()`, and `DimensionType.DEFAULT_CLOUD_HEIGHT`
+  so dimensions can configure client cloud height and visibility on MCBE 1.26.60+.
 - (API) Added horizontal connection block tags (`BlockTags.FENCE`, `WOODEN_FENCE`, `FENCE_GATE`, `WALL`, `GLASS_PANE`,
   `BARS`, `NO_HORIZONTAL_CONNECTION_SUPPORT`, `FULL_HORIZONTAL_CONNECTION_SUPPORT`) so custom blocks can participate in
   fence, pane, bar, and wall connections via tags.
@@ -29,6 +31,10 @@ Unless otherwise specified, any version comparison below is the comparison of th
   using `RedstoneSide`).
 - Added support for NetEase protocol v898 (Minecraft 1.21.130).
 - Updated the vanilla feature baseline to MCBE 1.26.60.
+
+### Changed
+
+- Improved light engine throughput and reduced GC pressure during chunk lighting and light propagation.
 
 ### Fixed
 
