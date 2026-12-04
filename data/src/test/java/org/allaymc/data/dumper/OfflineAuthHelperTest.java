@@ -3,8 +3,10 @@ package org.allaymc.data.dumper;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import org.cloudburstmc.protocol.bedrock.codec.v2193.Bedrock_v2193;
+import org.cloudburstmc.protocol.bedrock.codec.v924.Bedrock_v924;
 import org.cloudburstmc.protocol.bedrock.data.auth.AuthType;
 import org.cloudburstmc.protocol.bedrock.data.auth.CertificateChainPayload;
+import org.cloudburstmc.protocol.bedrock.data.auth.TokenPayload;
 import org.junit.jupiter.api.Test;
 
 import javax.crypto.KeyAgreement;
@@ -22,17 +24,56 @@ import static org.junit.jupiter.api.Assertions.*;
  */
 class OfflineAuthHelperTest {
     /**
-     * Verifies that {@code createLoginPacket} builds a self-signed certificate
-     * chain and client metadata JWT with valid ES384 signatures. Also checks
-     * that the decoded claims carry the expected player name, version, server
-     * address, and opaque 64x64 RGBA skin bytes.
+     * Verifies that {@code createLoginPacket} builds a self-signed OIDC
+     * multiplayer token and client metadata JWT with valid ES384 signatures on
+     * v944+ codecs. Also checks that the decoded claims carry the expected
+     * player name, public key, version, server address, and opaque 64x32 RGBA
+     * skin bytes.
      */
     @Test
-    void createLoginPacketProducesVerifiableOfflineJwts() throws Exception {
+    void createLoginPacketProducesVerifiableOidcOfflineJwtsForModernCodecs() throws Exception {
         KeyPair keyPair = OfflineAuthHelper.generateKeyPair();
         var packet = OfflineAuthHelper.createLoginPacket(keyPair, Bedrock_v2193.CODEC, "DumperBot", "127.0.0.1:19132");
 
         assertEquals(Bedrock_v2193.CODEC.getProtocolVersion(), packet.getProtocolVersion());
+        assertInstanceOf(TokenPayload.class, packet.getAuthPayload());
+        var tokenPayload = (TokenPayload) packet.getAuthPayload();
+        assertEquals(AuthType.SELF_SIGNED, tokenPayload.getAuthType());
+
+        String oidcJwt = tokenPayload.getToken();
+        verifyEs384Signature(oidcJwt, keyPair);
+        var tokenClaims = parsePayload(oidcJwt);
+        assertEquals("DumperBot", tokenClaims.get("xname").getAsString());
+        assertEquals("api://auth-minecraft-services/multiplayer", tokenClaims.get("aud").getAsString());
+        assertEquals(
+                Base64.getEncoder().encodeToString(keyPair.getPublic().getEncoded()),
+                tokenClaims.get("cpk").getAsString()
+        );
+        assertFalse(tokenClaims.get("mid").getAsString().isBlank());
+
+        String clientJwt = packet.getClientJwt();
+        verifyEs384Signature(clientJwt, keyPair);
+        var clientClaims = parsePayload(clientJwt);
+        assertEquals(Bedrock_v2193.CODEC.getMinecraftVersion(), clientClaims.get("GameVersion").getAsString());
+        assertEquals("127.0.0.1:19132", clientClaims.get("ServerAddress").getAsString());
+        assertEquals("DumperBot", clientClaims.get("ThirdPartyName").getAsString());
+        assertEquals(tokenClaims.get("mid").getAsString(), clientClaims.get("PlayFabId").getAsString());
+        assertEquals(64, clientClaims.get("SkinImageWidth").getAsInt());
+        assertEquals(32, clientClaims.get("SkinImageHeight").getAsInt());
+        assertEquals(64 * 32 * 4, Base64.getDecoder().decode(clientClaims.get("SkinData").getAsString()).length);
+    }
+
+    /**
+     * Verifies that {@code createLoginPacket} retains a self-signed legacy
+     * certificate chain on protocols older than v944. Checks that the signed
+     * chain carries the expected display name and public key claims.
+     */
+    @Test
+    void createLoginPacketProducesLegacyCertificateChainForPre944Codecs() throws Exception {
+        KeyPair keyPair = OfflineAuthHelper.generateKeyPair();
+        var packet = OfflineAuthHelper.createLoginPacket(keyPair, Bedrock_v924.CODEC, "LegacyBot", "127.0.0.1:19132");
+
+        assertEquals(Bedrock_v924.CODEC.getProtocolVersion(), packet.getProtocolVersion());
         assertInstanceOf(CertificateChainPayload.class, packet.getAuthPayload());
         var chainPayload = (CertificateChainPayload) packet.getAuthPayload();
         assertEquals(AuthType.SELF_SIGNED, chainPayload.getAuthType());
@@ -41,21 +82,11 @@ class OfflineAuthHelperTest {
         String chainJwt = chainPayload.getChain().getFirst();
         verifyEs384Signature(chainJwt, keyPair);
         var chainClaims = parsePayload(chainJwt);
-        assertEquals("DumperBot", chainClaims.getAsJsonObject("extraData").get("displayName").getAsString());
+        assertEquals("LegacyBot", chainClaims.getAsJsonObject("extraData").get("displayName").getAsString());
         assertEquals(
                 Base64.getEncoder().encodeToString(keyPair.getPublic().getEncoded()),
                 chainClaims.get("identityPublicKey").getAsString()
         );
-
-        String clientJwt = packet.getClientJwt();
-        verifyEs384Signature(clientJwt, keyPair);
-        var clientClaims = parsePayload(clientJwt);
-        assertEquals(Bedrock_v2193.CODEC.getMinecraftVersion(), clientClaims.get("GameVersion").getAsString());
-        assertEquals("127.0.0.1:19132", clientClaims.get("ServerAddress").getAsString());
-        assertEquals("DumperBot", clientClaims.get("ThirdPartyName").getAsString());
-        assertEquals(64, clientClaims.get("SkinImageWidth").getAsInt());
-        assertEquals(64, clientClaims.get("SkinImageHeight").getAsInt());
-        assertEquals(64 * 64 * 4, Base64.getDecoder().decode(clientClaims.get("SkinData").getAsString()).length);
     }
 
     /**

@@ -20,10 +20,16 @@ import org.cloudburstmc.netty.channel.raknet.config.RakChannelOption;
 import org.cloudburstmc.protocol.bedrock.BedrockClientSession;
 import org.cloudburstmc.protocol.bedrock.BedrockPeer;
 import org.cloudburstmc.protocol.bedrock.PacketDirection;
+import org.cloudburstmc.protocol.bedrock.codec.BedrockCodec;
+import org.cloudburstmc.protocol.bedrock.codec.v407.serializer.PacketViolationWarningSerializer_v407;
+import org.cloudburstmc.protocol.bedrock.codec.v818.serializer.LoginSerializer_v818;
 import org.cloudburstmc.protocol.bedrock.data.BlockPropertyData;
+import org.cloudburstmc.protocol.bedrock.data.PacketRecipient;
 import org.cloudburstmc.protocol.bedrock.data.SerializableVoxelShape;
 import org.cloudburstmc.protocol.bedrock.data.TrimMaterial;
 import org.cloudburstmc.protocol.bedrock.data.TrimPattern;
+import org.cloudburstmc.protocol.bedrock.data.auth.AuthPayload;
+import org.cloudburstmc.protocol.bedrock.data.auth.TokenPayload;
 import org.cloudburstmc.protocol.bedrock.data.biome.BiomeDefinitions;
 import org.cloudburstmc.protocol.bedrock.netty.BedrockBatchWrapper;
 import org.cloudburstmc.protocol.bedrock.netty.codec.FrameIdCodec;
@@ -39,8 +45,10 @@ import org.cloudburstmc.protocol.bedrock.packet.BedrockPacketType;
 import org.cloudburstmc.protocol.bedrock.packet.BiomeDefinitionListPacket;
 import org.cloudburstmc.protocol.bedrock.packet.ClientToServerHandshakePacket;
 import org.cloudburstmc.protocol.bedrock.packet.DisconnectPacket;
+import org.cloudburstmc.protocol.bedrock.packet.LoginPacket;
 import org.cloudburstmc.protocol.bedrock.packet.NetworkSettingsPacket;
 import org.cloudburstmc.protocol.bedrock.packet.PacketSignal;
+import org.cloudburstmc.protocol.bedrock.packet.PacketViolationWarningPacket;
 import org.cloudburstmc.protocol.bedrock.packet.PlayStatusPacket;
 import org.cloudburstmc.protocol.bedrock.packet.RequestNetworkSettingsPacket;
 import org.cloudburstmc.protocol.bedrock.packet.ResourcePackClientResponsePacket;
@@ -50,6 +58,7 @@ import org.cloudburstmc.protocol.bedrock.packet.ServerToClientHandshakePacket;
 import org.cloudburstmc.protocol.bedrock.packet.StartGamePacket;
 import org.cloudburstmc.protocol.bedrock.packet.TrimDataPacket;
 import org.cloudburstmc.protocol.bedrock.packet.VoxelShapesPacket;
+import org.jose4j.json.JsonUtil;
 
 import java.net.InetSocketAddress;
 import java.security.KeyPair;
@@ -90,6 +99,26 @@ import java.util.concurrent.TimeoutException;
 public final class HeadlessBedrockClient {
     /** RakNet protocol profile enabling modern prefixed compression strategies. */
     private static final int RAKNET_PROTOCOL_VERSION = 11;
+    /** Packet ID of {@code PacketViolationWarningPacket} used when BDS reports malformed packets. */
+    private static final int PACKET_VIOLATION_WARNING_ID = 156;
+    /** Dummy JSON certificate chain expected by BDS alongside OIDC {@code TokenPayload} logins. */
+    private static final String DUMMY_CERTIFICATE_CHAIN_JSON = "{\"chain\":[\"\"]}";
+    /** Login serializer supplying a dummy certificate chain when sending OIDC {@code TokenPayload}. */
+    private static final LoginSerializer_v818 BDS_COMPAT_LOGIN_SERIALIZER = new LoginSerializer_v818() {
+        @Override
+        protected String writeAuthJwt(AuthPayload payload) {
+            if (payload instanceof TokenPayload tokenPayload) {
+                var object = new LinkedHashMap<String, Object>(3);
+                object.put("AuthenticationType", tokenPayload.getAuthType().ordinal() - 1);
+                // Official BDS parses the Certificate JSON string even for OIDC TokenPayload logins
+                // and rejects an empty string with MALFORMED_PACKET ("Connection Request invalid").
+                object.put("Certificate", DUMMY_CERTIFICATE_CHAIN_JSON);
+                object.put("Token", tokenPayload.getToken());
+                return JsonUtil.toJson(object);
+            }
+            return super.writeAuthJwt(payload);
+        }
+    };
 
     /**
      * Prevents instantiation of this stateless client runner.
@@ -458,12 +487,37 @@ public final class HeadlessBedrockClient {
          */
         private synchronized void attachAndStart(BedrockClientSession session) {
             this.session = session;
-            session.setCodec(config.codec());
+            session.setCodec(createClientCodec(config.codec()));
             session.setPacketHandler(this);
 
             var request = new RequestNetworkSettingsPacket();
             request.setProtocolVersion(config.codec().getProtocolVersion());
             session.sendPacketImmediately(request);
+        }
+
+        /**
+         * Adapts the configured protocol codec for acting as a Bedrock client
+         * against official BDS. Supplies the dummy certificate chain required by
+         * BDS alongside OIDC {@code TokenPayload} logins on v818+ and permits
+         * decoding server-sent {@code PacketViolationWarningPacket} diagnostics.
+         */
+        private static BedrockCodec createClientCodec(BedrockCodec baseCodec) {
+            var builder = baseCodec.toBuilder();
+            // Permit decoding server-to-client violation warnings so BDS rejection
+            // reasons surface cleanly instead of failing as unexpected direction errors.
+            if (baseCodec.getPacketDefinition(PacketViolationWarningPacket.class) != null) {
+                builder.deregisterPacket(PacketViolationWarningPacket.class)
+                        .registerPacket(
+                                PacketViolationWarningPacket::new,
+                                PacketViolationWarningSerializer_v407.INSTANCE,
+                                PACKET_VIOLATION_WARNING_ID,
+                                PacketRecipient.BOTH
+                        );
+            }
+            if (baseCodec.getProtocolVersion() >= 818) {
+                builder.updateSerializer(LoginPacket.class, BDS_COMPAT_LOGIN_SERIALIZER);
+            }
+            return builder.build();
         }
 
         /**
@@ -616,6 +670,21 @@ public final class HeadlessBedrockClient {
             }
             log.info("Captured BiomeDefinitionListPacket ({} biomes)", biomeDefinitions.definitions().size());
             checkCompletion();
+            return PacketSignal.HANDLED;
+        }
+
+        /**
+         * Fails capture immediately when BDS reports a protocol violation
+         * warning so the exact server rejection type, severity, packet ID, and
+         * context survive before the connection closes. Always returns
+         * {@code PacketSignal.HANDLED} after recording the terminal failure.
+         */
+        @Override
+        public PacketSignal handle(PacketViolationWarningPacket packet) {
+            fail("Server reported packet violation (type=" + packet.getType()
+                    + ", severity=" + packet.getSeverity()
+                    + ", packetId=" + packet.getPacketCauseId()
+                    + ", context=" + packet.getContext() + ")", null);
             return PacketSignal.HANDLED;
         }
 

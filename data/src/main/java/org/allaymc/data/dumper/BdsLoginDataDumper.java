@@ -54,16 +54,23 @@ public final class BdsLoginDataDumper {
                 config.targets()
         );
 
-        var captured = HeadlessBedrockClient.capture(config);
-        Map<DumpConfig.DumpTarget, Path> written = LoginDataWriter.writeAll(
-                captured,
-                config.outputDir(),
-                config.targets()
-        );
+        try {
+            var captured = HeadlessBedrockClient.capture(config);
+            Map<DumpConfig.DumpTarget, Path> written = LoginDataWriter.writeAll(
+                    captured,
+                    config.outputDir(),
+                    config.targets()
+            );
 
-        log.info("Dump finished. Observed {} distinct login packet types.", captured.observedPackets().size());
-        for (var entry : written.entrySet()) {
-            log.info("  {} -> {}", entry.getKey().cliName(), entry.getValue().toAbsolutePath());
+            log.info("Dump finished. Observed {} distinct login packet types.", captured.observedPackets().size());
+            for (var entry : written.entrySet()) {
+                log.info("  {} -> {}", entry.getKey().cliName(), entry.getValue().toAbsolutePath());
+            }
+        } catch (IOException | RuntimeException e) {
+            // Log through SLF4J before rethrowing so Gradle JavaExec runs surface
+            // failure diagnostics even when TerminalConsole suppresses stderr.
+            log.error("BDS login data dump failed: {}", e.getMessage(), e);
+            throw e;
         }
     }
 }

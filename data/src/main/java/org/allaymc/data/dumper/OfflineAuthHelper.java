@@ -1,12 +1,14 @@
 package org.allaymc.data.dumper;
 
 import com.google.gson.Gson;
+import com.google.gson.GsonBuilder;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import org.cloudburstmc.protocol.bedrock.codec.BedrockCodec;
 import org.cloudburstmc.protocol.bedrock.data.auth.AuthType;
 import org.cloudburstmc.protocol.bedrock.data.auth.CertificateChainPayload;
+import org.cloudburstmc.protocol.bedrock.data.auth.TokenPayload;
 import org.cloudburstmc.protocol.bedrock.packet.LoginPacket;
 
 import javax.crypto.KeyAgreement;
@@ -39,26 +41,36 @@ import java.util.concurrent.ThreadLocalRandom;
  * deterministic unit tests.
  *
  * <p>
- * Both the identity chain JWT and client metadata JWT are signed with ECDSA
+ * Both the identity token and client metadata JWT are signed with ECDSA
  * P-384 ({@code ES384}) using the JDK's IEEE P1363 signature format, matching
- * JWS compact serialization directly without manual ASN.1 conversion. Client
- * metadata embeds a valid opaque 64x64 RGBA skin so strict servers accept the
- * login without rejecting skin dimensions or transparency.
+ * JWS compact serialization directly without manual ASN.1 conversion. Protocol
+ * {@code v944} (1.26.10) and newer send a self-signed OIDC multiplayer
+ * {@code TokenPayload} because modern BDS rejects legacy certificate chains for
+ * offline logins; earlier protocols keep a self-signed
+ * {@code CertificateChainPayload}. Client metadata embeds a valid opaque 64x32
+ * RGBA skin so strict servers accept the login without rejecting skin
+ * dimensions or transparency.
  */
 public final class OfflineAuthHelper {
-    /** Compact JSON serializer for JWT headers and claim payloads. */
-    private static final Gson GSON = new Gson();
+    /** Compact JSON serializer disabling HTML escaping so Base64 padding stays literal. */
+    private static final Gson GSON = new GsonBuilder().disableHtmlEscaping().create();
+    /** First Bedrock protocol version requiring OIDC multiplayer tokens for offline BDS login. */
+    private static final int OIDC_OFFLINE_PROTOCOL_VERSION = 944;
+    /** OIDC audience claim expected by Bedrock multiplayer authentication tokens. */
+    private static final String OIDC_MULTIPLAYER_AUDIENCE = "api://auth-minecraft-services/multiplayer";
     /** Elliptic curve name required by Bedrock authentication and ECDH handshakes. */
     private static final String EC_CURVE = "secp384r1";
     /** JWS algorithm header matching P-384 ECDSA signatures. */
     private static final String JWS_ALG = "ES384";
     /** JDK signature algorithm emitting raw R||S JWS bytes for ES384. */
     private static final String JCA_ES384_P1363 = "SHA384withECDSAinP1363Format";
-    /** Skin texture edge length in pixels for the minimal valid offline skin. */
-    private static final int SKIN_DIMENSION = 64;
+    /** Skin texture width in pixels for the minimal valid offline skin. */
+    private static final int SKIN_WIDTH = 64;
+    /** Skin texture height in pixels for the minimal valid offline skin. */
+    private static final int SKIN_HEIGHT = 32;
     /** Token validity duration in seconds for generated offline login JWTs. */
     private static final long TOKEN_LIFETIME_SECONDS = 3600L;
-    /** Base64-encoded opaque 64x64 RGBA skin payload accepted by BDS and Allay. */
+    /** Base64-encoded opaque 64x32 RGBA skin payload accepted by BDS and Allay. */
     private static final String DEFAULT_SKIN_DATA_BASE64 = createOpaqueSkinBase64();
     /** Base64-encoded default humanoid skin resource patch JSON. */
     private static final String DEFAULT_SKIN_RESOURCE_PATCH_BASE64 = Base64.getEncoder().encodeToString(
@@ -99,13 +111,14 @@ public final class OfflineAuthHelper {
     /**
      * Builds a complete self-signed {@code LoginPacket} suitable for connecting to
      * an offline Bedrock server with the selected codec, player name, and server
-     * address. The identity chain uses {@code AuthType.SELF_SIGNED} and binds the
-     * supplied key pair's public key so the server can initiate Bedrock encryption
-     * against the same key.
+     * address. Protocols {@code >= 944} emit an OIDC {@code TokenPayload} with
+     * {@code AuthType.SELF_SIGNED}, while older protocols emit a single-element
+     * {@code CertificateChainPayload}; both bind {@code keyPair}'s public key so
+     * the server can initiate Bedrock encryption against the same key.
      *
      * <p>
      * Client metadata includes valid device identifiers, input modes, language,
-     * game version matching {@code codec}, and an opaque 64x64 skin so neither BDS
+     * game version matching {@code codec}, and an opaque 64x32 skin so neither BDS
      * nor Allay rejects the connection for missing or malformed skin fields.
      *
      * @param keyPair session P-384 key pair used to sign both JWT payloads
@@ -127,32 +140,54 @@ public final class OfflineAuthHelper {
 
         String publicKeyBase64 = Base64.getEncoder().encodeToString(keyPair.getPublic().getEncoded());
         UUID identityUuid = UUID.nameUUIDFromBytes(("allay-dumper:" + playerName).getBytes(StandardCharsets.UTF_8));
+        String playFabId = String.format("%016x", identityUuid.getMostSignificantBits());
         long nowSeconds = Instant.now().getEpochSecond();
 
-        var extraData = new JsonObject();
-        extraData.addProperty("displayName", playerName);
-        extraData.addProperty("identity", identityUuid.toString());
-        extraData.addProperty("XUID", "");
-
-        var chainPayload = new JsonObject();
-        // Backdate nbf slightly so minor clock skew between host and local BDS
-        // cannot trigger premature token-validity rejection during login.
-        chainPayload.addProperty("nbf", nowSeconds - 60L);
-        chainPayload.addProperty("iat", nowSeconds);
-        chainPayload.addProperty("exp", nowSeconds + TOKEN_LIFETIME_SECONDS);
-        chainPayload.addProperty("identityPublicKey", publicKeyBase64);
-        chainPayload.add("extraData", extraData);
-
-        String chainJwt = signJws(keyPair.getPrivate(), publicKeyBase64, chainPayload);
         String clientJwt = signJws(
                 keyPair.getPrivate(),
                 publicKeyBase64,
-                buildClientDataClaims(codec, playerName, serverAddress)
+                buildClientDataClaims(codec, playerName, serverAddress, playFabId)
         );
 
         var packet = new LoginPacket();
         packet.setProtocolVersion(codec.getProtocolVersion());
-        packet.setAuthPayload(new CertificateChainPayload(List.of(chainJwt), AuthType.SELF_SIGNED));
+        // Modern BDS (1.26.10+, v944+) rejects legacy certificate chains during offline login
+        // with LOGIN_PACKET_NO_CERT and requires a self-signed OIDC multiplayer TokenPayload.
+        if (codec.getProtocolVersion() >= OIDC_OFFLINE_PROTOCOL_VERSION) {
+            var tokenClaims = new JsonObject();
+            // Backdate nbf slightly so minor clock skew between host and local BDS
+            // cannot trigger premature token-validity rejection during login.
+            tokenClaims.addProperty("nbf", nowSeconds - 60L);
+            tokenClaims.addProperty("exp", nowSeconds + TOKEN_LIFETIME_SECONDS);
+            tokenClaims.addProperty("aud", OIDC_MULTIPLAYER_AUDIENCE);
+            tokenClaims.addProperty("ipt", "PlayFab");
+            tokenClaims.addProperty("mid", playFabId);
+            tokenClaims.addProperty("tid", "20CA2");
+            tokenClaims.addProperty("cpk", publicKeyBase64);
+            tokenClaims.addProperty("xid", "");
+            tokenClaims.addProperty("xname", playerName);
+            tokenClaims.addProperty("leguuid", identityUuid.toString());
+
+            String oidcJwt = signJws(keyPair.getPrivate(), publicKeyBase64, tokenClaims);
+            packet.setAuthPayload(new TokenPayload(oidcJwt, AuthType.SELF_SIGNED));
+        } else {
+            var extraData = new JsonObject();
+            extraData.addProperty("displayName", playerName);
+            extraData.addProperty("identity", identityUuid.toString());
+            extraData.addProperty("XUID", "");
+
+            var chainPayload = new JsonObject();
+            // Backdate nbf slightly so minor clock skew between host and local BDS
+            // cannot trigger premature token-validity rejection during login.
+            chainPayload.addProperty("nbf", nowSeconds - 60L);
+            chainPayload.addProperty("iat", nowSeconds);
+            chainPayload.addProperty("exp", nowSeconds + TOKEN_LIFETIME_SECONDS);
+            chainPayload.addProperty("identityPublicKey", publicKeyBase64);
+            chainPayload.add("extraData", extraData);
+
+            String chainJwt = signJws(keyPair.getPrivate(), publicKeyBase64, chainPayload);
+            packet.setAuthPayload(new CertificateChainPayload(List.of(chainJwt), AuthType.SELF_SIGNED));
+        }
         packet.setClientJwt(clientJwt);
         return packet;
     }
@@ -245,17 +280,22 @@ public final class OfflineAuthHelper {
      * Builds the client metadata claim object required by Bedrock servers during
      * login, including device info, game version, and a minimal valid skin.
      */
-    private static JsonObject buildClientDataClaims(BedrockCodec codec, String playerName, String serverAddress) {
+    private static JsonObject buildClientDataClaims(
+            BedrockCodec codec,
+            String playerName,
+            String serverAddress,
+            String playFabId
+    ) {
         var claims = new JsonObject();
-        claims.addProperty("ClientRandomId", ThreadLocalRandom.current().nextLong(1, Long.MAX_VALUE));
+        claims.addProperty("ClientRandomId", ThreadLocalRandom.current().nextInt(1, Integer.MAX_VALUE));
         claims.addProperty("CurrentInputMode", 1);
         claims.addProperty("DefaultInputMode", 1);
         claims.addProperty("DeviceId", UUID.randomUUID().toString());
-        claims.addProperty("DeviceModel", "AllayHeadlessDumper");
-        claims.addProperty("DeviceOS", 7);
+        claims.addProperty("DeviceModel", "");
+        claims.addProperty("DeviceOS", 1);
         claims.addProperty("GameVersion", codec.getMinecraftVersion());
         claims.addProperty("GuiScale", 0);
-        claims.addProperty("LanguageCode", "en_US");
+        claims.addProperty("LanguageCode", "en_GB");
         claims.addProperty("PlatformOfflineId", "");
         claims.addProperty("PlatformOnlineId", "");
         claims.addProperty("SelfSignedId", UUID.randomUUID().toString());
@@ -269,17 +309,16 @@ public final class OfflineAuthHelper {
         claims.addProperty("CapeImageWidth", 0);
         claims.addProperty("CapeOnClassicSkin", false);
         claims.addProperty("PersonaSkin", false);
-        claims.addProperty("PlayFabID", "");
+        claims.addProperty("PlayFabId", playFabId);
         claims.addProperty("PremiumSkin", false);
         claims.addProperty("SkinAnimationData", "");
-        claims.addProperty("AnimationData", "");
         claims.addProperty("SkinColor", "#0");
         claims.addProperty("SkinData", DEFAULT_SKIN_DATA_BASE64);
         claims.addProperty("SkinGeometryData", EMPTY_JSON_BASE64);
         claims.addProperty("SkinGeometryDataEngineVersion", ENGINE_VERSION_BASE64);
-        claims.addProperty("SkinId", "Standard_Custom");
-        claims.addProperty("SkinImageHeight", SKIN_DIMENSION);
-        claims.addProperty("SkinImageWidth", SKIN_DIMENSION);
+        claims.addProperty("SkinId", UUID.randomUUID().toString());
+        claims.addProperty("SkinImageHeight", SKIN_HEIGHT);
+        claims.addProperty("SkinImageWidth", SKIN_WIDTH);
         claims.addProperty("SkinResourcePatch", DEFAULT_SKIN_RESOURCE_PATCH_BASE64);
         claims.add("AnimatedImageData", new JsonArray());
         claims.add("PersonaPieces", new JsonArray());
@@ -296,11 +335,11 @@ public final class OfflineAuthHelper {
     }
 
     /**
-     * Creates a Base64-encoded opaque 64x64 RGBA skin bitmap so servers validating
+     * Creates a Base64-encoded opaque 64x32 RGBA skin bitmap so servers validating
      * skin byte length and alpha channels accept the headless client.
      */
     private static String createOpaqueSkinBase64() {
-        byte[] rgba = new byte[SKIN_DIMENSION * SKIN_DIMENSION * 4];
+        byte[] rgba = new byte[SKIN_WIDTH * SKIN_HEIGHT * 4];
         for (int i = 0; i < rgba.length; i += 4) {
             rgba[i] = (byte) 0x80;
             rgba[i + 1] = (byte) 0x80;
