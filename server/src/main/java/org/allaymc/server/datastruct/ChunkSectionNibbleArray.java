@@ -146,6 +146,40 @@ public final class ChunkSectionNibbleArray {
     }
 
     /**
+     * Returns whether every entry in this section currently has value zero.
+     */
+    public boolean isEmpty() {
+        return checkSum == 0;
+    }
+
+    /**
+     * Sets every logical entry in this section to {@code value} in constant
+     * time for uniform extremes and a single fill pass for intermediate values.
+     * Callers must keep {@code value} from zero through fifteen; zero and
+     * fifteen discard explicit backing storage while updating {@code checkSum}.
+     */
+    public void fill(@Range(from = 0, to = 15) int value) {
+        if (value == 0) {
+            checkSum = 0;
+            bytes = null;
+            return;
+        }
+        if (value == 15) {
+            checkSum = CHECK_SUM_MAX;
+            bytes = null;
+            return;
+        }
+        byte[] data = this.bytes;
+        if (data == null) {
+            data = new byte[BYTES_LENGTH];
+        }
+        // Pack the same four-bit value into both low and high nibbles of every byte.
+        Arrays.fill(data, (byte) ((value << 4) | value));
+        this.bytes = data;
+        this.checkSum = value << 12;
+    }
+
+    /**
      * Returns the light value for the selected section position. The logical index must
      * lie from zero through {@code 4095}; implicit checksum states return their uniform
      * value without consulting storage.
@@ -154,15 +188,21 @@ public final class ChunkSectionNibbleArray {
     public int get(@Range(from = 0, to = 4096) int index) {
         // Uniform checksum states bypass byte storage, including the initial state before any
         // constructor-provided bytes have been tracked.
-        if (checkSum == 0) {
+        int sum = this.checkSum;
+        if (sum == 0) {
             return 0;
-        } else if (checkSum == CHECK_SUM_MAX) {
-            return 15;
-        } else {
-            int i = getArrayIndex(index);
-            int j = occupiesSmallerBits(index);
-            return this.bytes[i] >> 4 * j & 15;
         }
+        if (sum == CHECK_SUM_MAX) {
+            return 15;
+        }
+        byte[] data = this.bytes;
+        if (data == null) {
+            // A concurrent writer can compact storage to null right after transitioning
+            // checkSum to a uniform extreme; fall back to the current checksum state.
+            return this.checkSum == CHECK_SUM_MAX ? 15 : 0;
+        }
+        int shift = (index & 1) << 2;
+        return (data[index >>> 1] >>> shift) & 15;
     }
 
     /**
@@ -178,34 +218,38 @@ public final class ChunkSectionNibbleArray {
      * therefore corrupt the checksum even though the stored nibble is masked.
      */
     public void set(@Range(from = 0, to = 4096) int index, @Range(from = 0, to = 15) int value) {
+        byte[] data = this.bytes;
+        int currentSum = this.checkSum;
         // Materialize an implicit section before changing one entry, because mixed values
         // require separately addressable nibbles for later reads.
-        if (bytes == null) {
-            if ((value == 0 && checkSum == 0) || (value == 15 && checkSum == CHECK_SUM_MAX)) {
+        if (data == null) {
+            if ((value == 0 && currentSum == 0) || (value == 15 && currentSum == CHECK_SUM_MAX)) {
                 return;
             }
-            bytes = new byte[BYTES_LENGTH];
-            if (checkSum == CHECK_SUM_MAX) {
-                Arrays.fill(bytes, (byte) 15);
+            data = new byte[BYTES_LENGTH];
+            if (currentSum == CHECK_SUM_MAX) {
+                // Fill both nibbles of every byte with fifteen so odd and even indices
+                // match the full-light checksum before the single target entry changes.
+                Arrays.fill(data, (byte) 0xFF);
             }
+            this.bytes = data;
         }
-        int i = getArrayIndex(index);
-        int j = occupiesSmallerBits(index);
-        int k = ~(15 << 4 * j);
-        // Mask the replacement nibble so it cannot overwrite the adjacent entry sharing the
-        // same backing byte.
-        int l = (value & 15) << 4 * j;
-        int oldValue = bytes[i] >> 4 * j & 15;
+        int arrayIndex = index >>> 1;
+        int shift = (index & 1) << 2;
+        byte existingByte = data[arrayIndex];
+        int oldValue = (existingByte >>> shift) & 15;
         if (value == oldValue) {
             return;
         }
-        // Decide uniform-state compaction from the updated checksum before retaining bytes, so
-        // reads can use the checksum as their representation selector.
-        checkSum = checkSum - oldValue + value;
-        if (checkSum == 0 || checkSum == CHECK_SUM_MAX) {
-            bytes = null;
+        int newSum = currentSum - oldValue + value;
+        // Write the modified byte before publishing a non-uniform checksum, and publish a
+        // uniform checksum before clearing bytes so concurrent readers avoid null arrays.
+        if (newSum == 0 || newSum == CHECK_SUM_MAX) {
+            this.checkSum = newSum;
+            this.bytes = null;
         } else {
-            bytes[i] = (byte) (bytes[i] & k | l);
+            data[arrayIndex] = (byte) ((existingByte & ~(15 << shift)) | ((value & 15) << shift));
+            this.checkSum = newSum;
         }
     }
 

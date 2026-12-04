@@ -173,6 +173,40 @@ public final class Palette<V> {
     }
 
     /**
+     * Returns the default value stored at palette index zero without reading the packed
+     * index array. Callers can pair this with {@link #oneEntryOnly()} to inspect uniform
+     * sections in constant time.
+     */
+    public V getFirstEntry() {
+        return this.palette.getFirst();
+    }
+
+    /**
+     * Returns the number of entries currently stored in this palette's value list.
+     * Unused historical entries remain included until compaction runs.
+     */
+    public int paletteSize() {
+        return this.palette.size();
+    }
+
+    /**
+     * Returns the palette value stored at {@code paletteIndex}. Callers must keep
+     * {@code paletteIndex} within zero through {@code paletteSize() - 1}.
+     */
+    public V getPaletteEntry(int paletteIndex) {
+        return this.palette.get(paletteIndex);
+    }
+
+    /**
+     * Returns the raw palette index stored for a logical section position from zero
+     * through {@code 4095}. Callers can index precomputed per-entry tables directly
+     * without repeated per-block property lookups.
+     */
+    public int getPaletteIndex(int index) {
+        return this.bitArray.get(index);
+    }
+
+    /**
      * Stores {@code value} at a logical section index and marks this palette dirty. Lookup
      * can append a value and resize index storage before the index write is validated, so
      * an invalid index can leave those earlier changes in place.

@@ -2,7 +2,7 @@ package org.allaymc.server.world.light;
 
 import com.google.common.base.Preconditions;
 import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
-import org.allaymc.api.block.data.BlockFace;
+import it.unimi.dsi.fastutil.longs.LongSet;
 import org.allaymc.api.math.MathUtils;
 import org.allaymc.api.utils.hash.HashUtils;
 import org.allaymc.api.world.Dimension;
@@ -19,48 +19,74 @@ import org.allaymc.server.datastruct.ChunkSectionNibbleArray;
 import org.allaymc.server.world.chunk.AllayChunkSection;
 import org.allaymc.server.world.chunk.HeightMap;
 import org.jctools.maps.NonBlockingHashMapLong;
-import org.jctools.maps.NonBlockingHashSet;
 import org.jetbrains.annotations.Range;
 import org.jetbrains.annotations.VisibleForTesting;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
-import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.IntSupplier;
 import java.util.function.Supplier;
 
 /**
  * {@code AllayLightEngine} maintains dimension illumination from chunk
  * snapshots and queued block changes. One worker reads chunk material
- * properties and schedules separate block-light and skylight propagation
- * workers over single-consumer channels. A chunk waits for its surrounding
- * three-by-three region before full light seeding, allowing propagation to
- * consult neighboring material data. Backlog limiting requeues full-chunk
- * seeding work; its completion callback means that source work was submitted,
- * rather than that the downstream propagation channels have drained.
+ * properties through palette-level scans and schedules batched block-light and
+ * skylight propagation tasks over single-consumer channels. A chunk waits for
+ * its surrounding three-by-three region before full light seeding, allowing
+ * propagation to consult neighboring material data. Backlog limiting requeues
+ * full-chunk seeding work; its completion callback means that source work was
+ * submitted, rather than that the downstream propagation channels have drained.
  *
  * <p>
- * Skylight uses a source-height map for fully exposed positions and stores
- * only the border propagation below those heights. Effective gameplay light
- * applies current time and weather attenuation to the sky contribution before
- * comparing it with block light. Concurrent maps organize channel
- * availability, while chunk removal can race with active propagation whose own
- * recovery suppresses {@code NullPointerException}. Worker loops isolate
- * uncaught task exceptions per item, and {@link #shutdown()} cancels all
- * channels and joins started workers so background propagation stops before
- * dimension storage closes.
+ * All per-chunk lighting channels and optional skylight height maps live inside
+ * one {@link ChunkLightData} container stored in a single primitive-keyed
+ * concurrent map, eliminating boxed chunk keys and ensuring atomic publication
+ * on chunk load. Each worker keeps an isolated four-by-four
+ * {@link ChunkLightCache} synchronized against unloads via {@code unloadEpoch},
+ * while external light queries read the concurrent map directly and reuse a
+ * single-word cached skylight attenuation value per {@code (time, weather)}
+ * pair. {@link #shutdown()} cancels all channels and joins started workers so
+ * background propagation stops before dimension storage closes.
  *
  * @author daoge_cmd
  */
 public class AllayLightEngine implements LightEngine {
 
     /**
-     * Dimension identity and vertical section bounds.
+     * Cardinal and horizontal block offsets used by the chunk worker when
+     * inspecting neighbor emissions and skylight height boundaries.
      */
-    protected final DimensionType dimensionType;
+    private static final int[] DX = {0, 0, 0, 0, -1, 1};
+    private static final int[] DY = {-1, 1, 0, 0, 0, 0};
+    private static final int[] DZ = {0, 0, -1, 1, 0, 0};
+    private static final int[] HORIZONTAL_DX = {0, -1, 0, 1};
+    private static final int[] HORIZONTAL_DZ = {1, 0, -1, 0};
+
     /**
-     * World name included in worker diagnostics.
+     * Initial scratch buffer sizes for per-section palette extraction and
+     * per-chunk emitter batching on the single chunk worker thread.
      */
+    private static final int INITIAL_PALETTE_SCRATCH_SIZE = 64;
+    private static final int INITIAL_BLOCK_SEED_CAPACITY = 64;
+
+    // dimensionType, minHeight, maxHeight, minSectionY, sectionCount, and
+    // hasSkyLight cache immutable dimension bounds for hot indexing paths.
+    /** Dimension identity and vertical section bounds. */
+    protected final DimensionType dimensionType;
+    /** Cached inclusive dimension minimum block height. */
+    protected final int minHeight;
+    /** Cached inclusive dimension maximum block height. */
+    protected final int maxHeight;
+    /** Cached minimum absolute section Y coordinate. */
+    protected final int minSectionY;
+    /** Cached total number of vertical chunk sections. */
+    protected final int sectionCount;
+    /** Cached flag indicating whether this dimension computes skylight. */
+    protected final boolean hasSkyLight;
+
+    /** World name included in worker diagnostics. */
     protected final String worldName;
     /**
      * {@code started} ensures {@link #startTick()} launches at most one worker
@@ -72,13 +98,9 @@ public class AllayLightEngine implements LightEngine {
      * {@link #shutdown()} can cancel and join every background worker.
      */
     protected final List<ChannelWorker<Runnable>> workers;
-    /**
-     * Supplier of current world time in game ticks.
-     */
-    protected final Supplier<Integer> timeSupplier;
-    /**
-     * Supplier of current world weather state.
-     */
+    /** Primitive supplier of current world time in game ticks. */
+    protected final IntSupplier timeSupplier;
+    /** Supplier of current world weather state. */
     protected final Supplier<Weather> weatherSupplier;
     /**
      * {@code maxUpdateCount} limits full-chunk source submission using the
@@ -86,83 +108,55 @@ public class AllayLightEngine implements LightEngine {
      * attempt.
      */
     protected final int maxUpdateCount;
-    /**
-     * Thread policy for calculation worker creation.
-     */
+    /** Thread policy for calculation worker creation. */
     protected final boolean useVirtualThread;
-    // chunkAndBlockUpdateQueue publishes source decisions to blockLightUpdateQueue
-    // and, when present, skyLightUpdateQueue. Each worker consumes its own channel;
-    // submission does not wait for downstream propagation to finish.
-    /**
-     * Channel for material snapshots and block change decisions.
-     */
-    protected final Channel<Runnable> chunkAndBlockUpdateQueue;
-    /**
-     * Channel for block illumination propagation tasks.
-     */
-    protected final Channel<Runnable> blockLightUpdateQueue;
-    /**
-     * {@code chunks} publishes registered chunk hashes after channel
-     * allocation; its membership check does not lock the arrays against
-     * concurrent removal.
-     */
-    protected final Set<Long> chunks;
-    /**
-     * {@code awaitingLightCalculationChunks} records chunks waiting for
-     * neighbor readiness; the chunk worker suppresses their incremental
-     * propagation until a full source scan is submitted.
-     */
-    protected final Set<Long> awaitingLightCalculationChunks;
-    // lightDampening, lightEmission, and blockLight share section indices relative
-    // to dimensionType.getMinHeight(). addChunk allocates these channels before
-    // publishing chunks membership; unload removes them without a shared read lock.
-    /**
-     * Chunk-section arrays of block attenuation values.
-     */
-    protected final NonBlockingHashMapLong<ChunkSectionNibbleArray[]> lightDampening;
-    /**
-     * Chunk-section arrays of local block emission values.
-     */
-    protected final NonBlockingHashMapLong<ChunkSectionNibbleArray[]> lightEmission;
-    /**
-     * Chunk-section arrays of propagated block illumination.
-     */
-    protected final NonBlockingHashMapLong<ChunkSectionNibbleArray[]> blockLight;
-    /**
-     * Propagator consumed by the block-light worker.
-     */
-    protected final LightPropagator blockLightPropagator;
-    /**
-     * {@code lightDataAccessor} caches material and border-light arrays for
-     * chunk work and queued sky callbacks; those shared caches have no
-     * synchronization or removal invalidation.
-     */
-    protected final CachedLightDataAccessor lightDataAccessor;
 
-    // skyLightUpdateQueue, lightHeightMap, lightHeightMapAccessor, skyLightInBorder,
-    // and skyLightPropagator exist only when dimensionType.hasSkyLight() is true.
-    // Column heights supply exposed skylight directly; border arrays retain the
-    // propagated contribution needed below those source heights.
+    // chunkAndBlockUpdateQueue publishes batched source work to
+    // blockLightUpdateQueue and, when present, skyLightUpdateQueue. Each worker
+    // consumes its own channel; submission does not wait for downstream drain.
+    /** Channel for material snapshots and block change decisions. */
+    protected final Channel<Runnable> chunkAndBlockUpdateQueue;
+    /** Channel for block illumination propagation tasks. */
+    protected final Channel<Runnable> blockLightUpdateQueue;
+    /** Optional channel for skylight propagation tasks. */
+    protected final Channel<Runnable> skyLightUpdateQueue;
+
     /**
-     * Optional channel for skylight propagation tasks.
+     * {@code chunkLightData} maps packed chunk hashes to their complete
+     * {@link ChunkLightData} container; entry presence defines chunk
+     * registration without a separate boxed key set.
      */
-    protected Channel<Runnable> skyLightUpdateQueue;
+    protected final NonBlockingHashMapLong<ChunkLightData> chunkLightData;
     /**
-     * First exposed skylight height for each chunk column.
+     * {@code awaitingLightCalculationChunks} records primitive chunk hashes
+     * waiting for neighbor readiness; owned exclusively by the chunk worker.
      */
-    protected NonBlockingHashMapLong<HeightMap> lightHeightMap;
+    protected final LongSet awaitingLightCalculationChunks;
+    /** Per-chunk-worker four-by-four chunk container cache. */
+    protected final ChunkLightCache chunkWorkerCache;
+    /** Propagator consumed by the block-light worker. */
+    protected final LightPropagator blockLightPropagator;
+    /** Optional propagator consumed by the skylight worker. */
+    protected final LightPropagator skyLightPropagator;
+
     /**
-     * Last-chunk cache for skylight source heights.
+     * {@code unloadEpoch} increments on the chunk worker whenever a chunk is
+     * unloaded so propagation workers clear stale cache entries before running
+     * subsequent tasks.
      */
-    protected CachedChunkMapAccessor<HeightMap> lightHeightMapAccessor;
+    private volatile int unloadEpoch;
     /**
-     * Propagated skylight below analytically exposed column heights.
+     * {@code cachedSkylightReductionState} packs {@code (time, weatherOrdinal,
+     * reduction)} in one {@code long} so repeated skylight queries avoid
+     * recomputing celestial trigonometry within the same tick and weather.
      */
-    protected NonBlockingHashMapLong<ChunkSectionNibbleArray[]> skyLightInBorder;
+    private volatile long cachedSkylightReductionState = -1L;
     /**
-     * Optional propagator consumed by the skylight worker.
+     * {@code paletteLightScratch} is reused on the single chunk worker thread
+     * during {@code addChunk} to map each section's palette entries once per
+     * distinct block state.
      */
-    protected LightPropagator skyLightPropagator;
+    private byte[] paletteLightScratch = new byte[INITIAL_PALETTE_SCRATCH_SIZE];
 
     /**
      * Creates an unstarted engine using a dimension's bounds and live world
@@ -171,7 +165,14 @@ public class AllayLightEngine implements LightEngine {
      * consumers.
      */
     public AllayLightEngine(Dimension dimension, boolean useVirtualThread) {
-        this(dimension.getDimensionType(), dimension.getWorld().getName(), dimension.getWorld().getWorldData()::getTimeOfDay, dimension.getWorld()::getWeather, AllayServer.getSettings().worldSettings().maxLightUpdateCountPerDimension(), useVirtualThread);
+        this(
+                dimension.getDimensionType(),
+                dimension.getWorld().getName(),
+                dimension.getWorld().getWorldData()::getTimeOfDay,
+                dimension.getWorld()::getWeather,
+                AllayServer.getSettings().worldSettings().maxLightUpdateCountPerDimension(),
+                useVirtualThread
+        );
     }
 
     /**
@@ -181,7 +182,7 @@ public class AllayLightEngine implements LightEngine {
      * throttling while tests drain queues themselves.
      */
     @VisibleForTesting
-    public AllayLightEngine(DimensionType dimensionType, String worldName, Supplier<Integer> timeSupplier, Supplier<Weather> weatherSupplier) {
+    public AllayLightEngine(DimensionType dimensionType, String worldName, IntSupplier timeSupplier, Supplier<Weather> weatherSupplier) {
         this(dimensionType, worldName, timeSupplier, weatherSupplier, Integer.MAX_VALUE, false);
     }
 
@@ -191,8 +192,13 @@ public class AllayLightEngine implements LightEngine {
      * exists; suppliers and maps remain shared, and this constructor does not
      * start workers or validate the update limit.
      */
-    protected AllayLightEngine(DimensionType dimensionType, String worldName, Supplier<Integer> timeSupplier, Supplier<Weather> weatherSupplier, int maxUpdateCount, boolean useVirtualThread) {
+    protected AllayLightEngine(DimensionType dimensionType, String worldName, IntSupplier timeSupplier, Supplier<Weather> weatherSupplier, int maxUpdateCount, boolean useVirtualThread) {
         this.dimensionType = dimensionType;
+        this.minHeight = dimensionType.getMinHeight();
+        this.maxHeight = dimensionType.getMaxHeight();
+        this.minSectionY = dimensionType.minSectionY();
+        this.sectionCount = dimensionType.chunkSectionCount();
+        this.hasSkyLight = dimensionType.hasSkyLight();
         this.worldName = worldName;
         this.started = new AtomicBoolean(false);
         this.workers = new ArrayList<>(3);
@@ -202,26 +208,19 @@ public class AllayLightEngine implements LightEngine {
         this.useVirtualThread = useVirtualThread;
         this.chunkAndBlockUpdateQueue = Channel.unbounded();
         this.blockLightUpdateQueue = Channel.unbounded();
-        this.chunks = new NonBlockingHashSet<>();
-        // The chunk decision queue owns waiting membership. Propagation workers
-        // receive source tasks instead of reading this set, so ordinary set
-        // storage suffices when lifecycle consumers remain serialized.
+        this.chunkLightData = new NonBlockingHashMapLong<>();
+        // The chunk decision queue owns waiting membership exclusively, so an
+        // unsynchronized primitive LongOpenHashSet avoids both locking and boxing.
         this.awaitingLightCalculationChunks = new LongOpenHashSet();
-        this.lightDampening = new NonBlockingHashMapLong<>();
-        this.lightEmission = new NonBlockingHashMapLong<>();
-        this.blockLight = new NonBlockingHashMapLong<>();
-        this.blockLightPropagator = new LightPropagator(new CachedLightDataAccessor(dimensionType, blockLight, lightDampening, lightEmission));
-        if (dimensionType.hasSkyLight()) {
+        this.chunkWorkerCache = new ChunkLightCache(chunkLightData);
+        this.blockLightPropagator = new LightPropagator(dimensionType, chunkLightData, false);
+        if (this.hasSkyLight) {
             this.skyLightUpdateQueue = Channel.unbounded();
-            this.lightHeightMap = new NonBlockingHashMapLong<>();
-            this.lightHeightMapAccessor = new CachedChunkMapAccessor<>(lightHeightMap);
-            this.skyLightInBorder = new NonBlockingHashMapLong<>();
-            this.skyLightPropagator = new LightPropagator(new CachedLightDataAccessor(dimensionType, skyLightInBorder, lightDampening, lightEmission));
+            this.skyLightPropagator = new LightPropagator(dimensionType, chunkLightData, true);
+        } else {
+            this.skyLightUpdateQueue = null;
+            this.skyLightPropagator = null;
         }
-        // The decision accessor needs the optional sky border map reference.
-        // Construct it after sky state; dimensions without skylight leave that
-        // channel absent and must avoid its sky-read operations.
-        this.lightDataAccessor = new CachedLightDataAccessor(dimensionType, skyLightInBorder, lightDampening, lightEmission);
     }
 
     /**
@@ -337,7 +336,7 @@ public class AllayLightEngine implements LightEngine {
         var dimensionName = worldName + ":" + dimensionType.getIdentifier();
         startCalculatingWorker("Light Calculating Thread (Chunk & Block) #" + dimensionName, chunkAndBlockUpdateQueue);
         startCalculatingWorker("Light Calculating Thread (Block Light) #" + dimensionName, blockLightUpdateQueue);
-        if (dimensionType.hasSkyLight()) {
+        if (hasSkyLight) {
             startCalculatingWorker("Light Calculating Thread (Sky Light) #" + dimensionName, skyLightUpdateQueue);
         }
     }
@@ -392,79 +391,144 @@ public class AllayLightEngine implements LightEngine {
     public void handleUpdateInAllQueues() {
         handleUpdateUninterruptibleIn(chunkAndBlockUpdateQueue);
         handleUpdateUninterruptibleIn(blockLightUpdateQueue);
-        if (dimensionType.hasSkyLight()) {
+        if (hasSkyLight) {
             handleUpdateUninterruptibleIn(skyLightUpdateQueue);
         }
     }
 
     /**
-     * Copies a chunk's first-layer material properties into engine-owned
-     * channel arrays. The caller holds the chunk read operation and runs in
-     * the chunk worker context; skylight height records the first block above
-     * the highest dampening block in each column.
+     * Copies a chunk's first-layer material properties into a new
+     * {@link ChunkLightData} container and publishes it atomically in
+     * {@code chunkLightData}. Uniform sections resolve block properties once
+     * via {@code Palette.oneEntryOnly()}, while mixed sections precompute a
+     * per-palette lookup table so each block reads packed material nibbles
+     * without repeated block-state data map lookups.
      *
      * <p>
-     * Channel maps are populated before {@code chunks} membership is
-     * published, allowing later readiness checks to find allocated material
-     * data. This publication order is not a shared read lock: unload can
-     * remove maps while another worker reads them, and cached accessors may
-     * retain an older array reference.
+     * Sections are scanned top-down so skylight height captures the first block
+     * above the highest dampening material in each column. Publishing one
+     * completed container makes all channel arrays visible simultaneously to
+     * readiness checks and concurrent readers.
      */
     protected void addChunk(UnsafeChunk chunk) {
         var chunkLightDampening = createNibbleArrays();
         var chunkLightEmission = createNibbleArrays();
-        var chunkLightHeightMap = dimensionType.hasSkyLight() ? new HeightMap((short) dimensionType.getMinHeight()) : null;
-        for (int y = dimensionType.getMaxHeight(); y >= dimensionType.getMinHeight(); y--) {
-            var section = (AllayChunkSection) chunk.getSection(y >> 4);
-            for (int x = 0; x < 16; x++) {
-                for (int z = 0; z < 16; z++) {
-                    var blockStateData = section.getBlockState(x, y & 0xf, z, 0).getBlockStateData();
-                    var lightDampening = blockStateData.lightDampening();
-                    var lightEmission = blockStateData.lightEmission();
+        HeightMap chunkLightHeightMap = hasSkyLight ? new HeightMap((short) minHeight) : null;
+        short[] heights = chunkLightHeightMap != null ? chunkLightHeightMap.getHeights() : null;
+        int remainingUnsetColumns = hasSkyLight ? 256 : 0;
 
-                    if (lightDampening != 0) {
-                        chunkLightDampening[(y - dimensionType.getMinHeight()) >> 4].set(x, y & 0xf, z, lightDampening);
-                        boolean skyLightSourceNotFound = dimensionType.hasSkyLight() && chunkLightHeightMap.get(x, z) == dimensionType.getMinHeight();
-                        if (skyLightSourceNotFound) {
-                            chunkLightHeightMap.set(x, z, (short) (y + 1));
+        for (int sectionIdx = sectionCount - 1; sectionIdx >= 0; sectionIdx--) {
+            int sectionY = minSectionY + sectionIdx;
+            var section = (AllayChunkSection) chunk.getSection(sectionY);
+            var palette = section.blockLayers()[0];
+
+            if (palette.oneEntryOnly()) {
+                var blockStateData = palette.getFirstEntry().getBlockStateData();
+                int ld = blockStateData.lightDampening();
+                int le = blockStateData.lightEmission();
+                if (ld != 0) {
+                    chunkLightDampening[sectionIdx].fill(ld);
+                    if (remainingUnsetColumns > 0) {
+                        // Top block of this uniform solid section sits at (sectionY << 4) + 15,
+                        // so the first exposed sky position above it is +16.
+                        short exposedY = (short) ((sectionY << 4) + 16);
+                        for (int i = 0; i < 256; i++) {
+                            if (heights[i] == minHeight) {
+                                heights[i] = exposedY;
+                                remainingUnsetColumns--;
+                            }
                         }
                     }
+                }
+                if (le != 0) {
+                    chunkLightEmission[sectionIdx].fill(le);
+                }
+                continue;
+            }
 
-                    if (lightEmission != 0) {
-                        chunkLightEmission[(y - dimensionType.getMinHeight()) >> 4].set(x, y & 0xf, z, lightEmission);
+            // Precompute packed (dampening, emission) once per distinct palette entry
+            // rather than resolving BlockStateData 4,096 times inside the block loop.
+            int paletteSize = palette.paletteSize();
+            if (paletteLightScratch.length < paletteSize) {
+                paletteLightScratch = new byte[Math.max(paletteSize, paletteLightScratch.length << 1)];
+            }
+            boolean hasAnyDampening = false;
+            boolean hasAnyEmission = false;
+            for (int i = 0; i < paletteSize; i++) {
+                var blockStateData = palette.getPaletteEntry(i).getBlockStateData();
+                int ld = blockStateData.lightDampening();
+                int le = blockStateData.lightEmission();
+                paletteLightScratch[i] = (byte) (le | (ld << 4));
+                if (ld != 0) {
+                    hasAnyDampening = true;
+                }
+                if (le != 0) {
+                    hasAnyEmission = true;
+                }
+            }
+            if (!hasAnyDampening && !hasAnyEmission) {
+                continue;
+            }
+
+            ChunkSectionNibbleArray dampArray = chunkLightDampening[sectionIdx];
+            ChunkSectionNibbleArray emitArray = chunkLightEmission[sectionIdx];
+            int baseY = sectionY << 4;
+            for (int x = 0; x < 16; x++) {
+                int xBase = x << 8;
+                int hmRow = x << 4;
+                for (int z = 0; z < 16; z++) {
+                    int colBase = xBase | (z << 4);
+                    int hmIdx = hmRow | z;
+                    boolean needSkyHeight = remainingUnsetColumns > 0 && heights[hmIdx] == minHeight;
+                    for (int ly = 15; ly >= 0; ly--) {
+                        byte packed = paletteLightScratch[palette.getPaletteIndex(colBase | ly)];
+                        if (packed == 0) {
+                            continue;
+                        }
+                        int ld = (packed >>> 4) & 0x0F;
+                        int le = packed & 0x0F;
+                        if (ld != 0) {
+                            dampArray.set(x, ly, z, ld);
+                            if (needSkyHeight) {
+                                heights[hmIdx] = (short) (baseY + ly + 1);
+                                needSkyHeight = false;
+                                remainingUnsetColumns--;
+                            }
+                        }
+                        if (le != 0) {
+                            emitArray.set(x, ly, z, le);
+                        }
                     }
                 }
             }
         }
 
-        var hash = HashUtils.hashXZ(chunk.getX(), chunk.getZ());
-        lightDampening.put(hash, chunkLightDampening);
-        lightEmission.put(hash, chunkLightEmission);
-        blockLight.put(hash, createNibbleArrays());
-        if (dimensionType.hasSkyLight()) {
-            lightHeightMap.put(hash, chunkLightHeightMap);
-            skyLightInBorder.put(hash, createNibbleArrays());
-        }
-        // Publish membership only after all applicable channel maps contain arrays;
-        // readiness checks use membership as their indication that source data
-        // was allocated, without reserving it against later removal.
-        chunks.add(hash);
+        var data = new ChunkLightData(
+                chunkLightDampening,
+                chunkLightEmission,
+                createNibbleArrays(),
+                hasSkyLight ? createNibbleArrays() : null,
+                chunkLightHeightMap
+        );
+        long hash = HashUtils.hashXZ(chunk.getX(), chunk.getZ());
+        // Publish one fully initialized container so readers and readiness checks
+        // observe all channels atomically without a separate chunk-membership set.
+        chunkLightData.put(hash, data);
+        chunkWorkerCache.invalidate(chunk.getX(), chunk.getZ());
     }
 
     /**
-     * Submits full-chunk source work or requeues the attempt when backlog
-     * exceeds the limit. Retry processing rechecks surrounding chunk
-     * membership because load and unload decisions can change readiness while
-     * this attempt waits. The chunk worker owns the scan and optional
-     * callback.
+     * Submits batched full-chunk block-light and optional skylight source work,
+     * or requeues the attempt when backlog exceeds {@code maxUpdateCount}.
+     * Retry processing rechecks surrounding chunk membership because load and
+     * unload decisions can change readiness while this attempt waits.
      *
      * <p>
-     * An admitted scan visits material emission and sky columns and publishes
-     * downstream propagation tasks. {@code afterCalculated} runs after
-     * submission, not after those tasks complete, so clearing a waiting marker
-     * permits later incremental updates while prior propagation remains
-     * queued. A retry that loses neighbor readiness does not invoke the
-     * callback.
+     * Block-light seeding skips sections whose emission nibble array is empty
+     * and submits all surviving seeds for the chunk in one batch task. Skylight
+     * seeding runs once across the chunk's 256 columns and submits all exposed
+     * border intervals in one batch task. {@code afterCalculated} runs after
+     * submission rather than after downstream propagation drains.
      */
     protected void tryCalculateChunkLightAt(int chunkX, int chunkZ, Runnable afterCalculated) {
         if (this.getQueuedUpdateCount() > maxUpdateCount) {
@@ -482,17 +546,14 @@ public class AllayLightEngine implements LightEngine {
             return;
         }
 
-        for (int worldY = dimensionType.getMaxHeight(); worldY >= dimensionType.getMinHeight(); worldY--) {
-            for (int x = 0; x < 16; x++) {
-                for (int z = 0; z < 16; z++) {
-                    final int worldX = (chunkX << 4) + x;
-                    final int worldZ = (chunkZ << 4) + z;
-                    calculateBlockLightAt(worldX, worldY, worldZ);
-                    if (dimensionType.hasSkyLight()) {
-                        calculateSkyLightAt(worldX, worldZ);
-                    }
-                }
-            }
+        ChunkLightData centerData = chunkWorkerCache.getByChunk(chunkX, chunkZ);
+        if (centerData == null) {
+            return;
+        }
+
+        collectAndSubmitBlockLightSeeds(chunkX, chunkZ, centerData);
+        if (hasSkyLight) {
+            collectAndSubmitSkyLightSeeds(chunkX, chunkZ, centerData);
         }
 
         if (afterCalculated != null) {
@@ -501,119 +562,205 @@ public class AllayLightEngine implements LightEngine {
     }
 
     /**
-     * Selects whether one emitting block needs a propagation seed based on
-     * neighboring emission. A nonemitting block submits no work. A strictly
-     * brighter neighboring emitter suppresses this seed, while the minimum
-     * sampled neighboring emission can select a direct assignment when it
-     * equals this block's emission.
-     *
-     * <p>
-     * The remaining case queues block propagation with the source's emission
-     * value. These comparisons use material emission rather than a completed
-     * illumination snapshot, avoiding redundant source submissions according
-     * to this heuristic; they do not wait for neighboring propagation or
-     * verify every intervening dampening path.
+     * Scans non-empty emission sections in {@code centerData}, applies the
+     * neighboring-emission heuristic, writes interior equal-emitter blocks
+     * directly, and submits all remaining block-light seeds in one batch task.
      */
-    protected void calculateBlockLightAt(int x, int y, int z) {
-        // Emission occupies four bits, so byte capture preserves its range
-        // when the source value is retained by a queued propagation task.
-        byte lightEmissionValue = (byte) lightDataAccessor.getLightEmission(x, y, z);
-        int minNeighborLightEmission = 15;
-        if (lightEmissionValue != 0) {
-            var ignoreCurrentBlockLight = false;
-            for (var blockFace : BlockFace.VALUES) {
-                var neighborX = x + blockFace.getOffset().x();
-                var neighborZ = z + blockFace.getOffset().z();
-                var neighborY = y + blockFace.getOffset().y();
-                if (!lightDataAccessor.isYInRange(neighborY)) {
-                    continue;
+    private void collectAndSubmitBlockLightSeeds(int chunkX, int chunkZ, ChunkLightData centerData) {
+        int baseX = chunkX << 4;
+        int baseZ = chunkZ << 4;
+        int[] seeds = null;
+        int seedCount = 0;
+
+        for (int sectionIdx = sectionCount - 1; sectionIdx >= 0; sectionIdx--) {
+            ChunkSectionNibbleArray emissionSection = centerData.lightEmission[sectionIdx];
+            if (emissionSection.isEmpty()) {
+                continue;
+            }
+            int baseY = (minSectionY + sectionIdx) << 4;
+            ChunkSectionNibbleArray blockLightSection = centerData.blockLight[sectionIdx];
+
+            for (int ly = 15; ly >= 0; ly--) {
+                int worldY = baseY + ly;
+                for (int lx = 0; lx < 16; lx++) {
+                    int worldX = baseX + lx;
+                    for (int lz = 0; lz < 16; lz++) {
+                        int le = emissionSection.get(lx, ly, lz);
+                        if (le == 0) {
+                            continue;
+                        }
+                        int worldZ = baseZ + lz;
+                        int minNeighborEmission = 15;
+                        boolean suppressed = false;
+                        for (int face = 0; face < 6; face++) {
+                            int nx = worldX + DX[face];
+                            int ny = worldY + DY[face];
+                            int nz = worldZ + DZ[face];
+                            if (ny < minHeight || ny > maxHeight) {
+                                continue;
+                            }
+                            int ncx = nx >> 4;
+                            int ncz = nz >> 4;
+                            ChunkLightData neighborData = (ncx == chunkX && ncz == chunkZ)
+                                    ? centerData
+                                    : chunkWorkerCache.getByChunk(ncx, ncz);
+                            int neighborEmission = neighborData.lightEmission[(ny - minHeight) >> 4].get(nx & 15, ny & 15, nz & 15);
+                            if (neighborEmission > le) {
+                                // A brighter material emitter suppresses this seed under the
+                                // neighboring-emission heuristic; propagation still applies dampening.
+                                suppressed = true;
+                                break;
+                            }
+                            if (neighborEmission < minNeighborEmission) {
+                                minNeighborEmission = neighborEmission;
+                            }
+                        }
+
+                        if (suppressed) {
+                            continue;
+                        }
+                        if (minNeighborEmission == le) {
+                            // Equal neighboring emitters can assign local light directly without
+                            // queueing redundant propagation from inside an emitter cluster.
+                            blockLightSection.set(lx, ly, lz, le);
+                            continue;
+                        }
+                        if (seeds == null) {
+                            seeds = new int[INITIAL_BLOCK_SEED_CAPACITY << 2];
+                        } else if ((seedCount << 2) == seeds.length) {
+                            seeds = Arrays.copyOf(seeds, seeds.length << 1);
+                        }
+                        int offset = seedCount << 2;
+                        seeds[offset] = worldX;
+                        seeds[offset + 1] = worldY;
+                        seeds[offset + 2] = worldZ;
+                        seeds[offset + 3] = le;
+                        seedCount++;
+                    }
                 }
-
-                int neighborLightEmission = lightDataAccessor.getLightEmission(neighborX, neighborY, neighborZ);
-                if (neighborLightEmission > lightEmissionValue) {
-                    // A brighter material emitter suppresses this source submission
-                    // under the neighboring-emission heuristic; propagation itself
-                    // will still apply dampening when its queued task runs.
-                    ignoreCurrentBlockLight = true;
-                    break;
-                }
-
-                minNeighborLightEmission = Math.min(minNeighborLightEmission, neighborLightEmission);
             }
+        }
 
-            // Matching minimum emission selects direct source storage instead of
-            // another propagation seed, reducing repeated work inside groups of
-            // equal emitters without waiting for their queued results.
-            if (minNeighborLightEmission == lightEmissionValue) {
-                setWithoutChunkCheck(blockLight, x, y, z, lightEmissionValue);
-                ignoreCurrentBlockLight = true;
-            }
-
-            if (!ignoreCurrentBlockLight) {
-                blockLightUpdateQueue.trySend(() -> blockLightPropagator.setLightAndPropagate(x, y, z, 0, lightEmissionValue));
-            }
+        if (seedCount > 0) {
+            final int[] batchSeeds = seeds;
+            final int batchCount = seedCount;
+            final int epoch = unloadEpoch;
+            blockLightUpdateQueue.trySend(() -> blockLightPropagator.propagateBlockSeeds(batchSeeds, batchCount, epoch));
         }
     }
 
     /**
-     * Queues sky source propagation for a column's exposed-height boundary. A
-     * source height above the dimension maximum skips the column, while the
-     * highest horizontal neighbor height determines the upper end of source
-     * submissions. The caller supplies available height-map data in a skylight
-     * dimension.
-     *
-     * <p>
-     * Only the boundary interval is queued because {@code getSkyLight} answers
-     * positions at or above their own source height analytically. The
-     * neighbor-derived upper bound is not clamped here, so callers must
-     * account for source heights that can extend one block above the stored
-     * dimension.
+     * Computes exposed skylight border intervals once across all 256 columns
+     * of {@code (chunkX, chunkZ)} using pre-fetched neighbor height maps and
+     * submits one batched task to {@code skyLightUpdateQueue} when any column
+     * requires border propagation.
      */
-    protected void calculateSkyLightAt(int x, int z) {
-        var lightHeight = getLightHeight(x, z);
-        if (lightHeight > dimensionType.getMaxHeight()) {
-            // A source above the dimension ceiling has no stored position to
-            // seed in this column; exposed skylight queries are handled analytically.
+    private void collectAndSubmitSkyLightSeeds(int chunkX, int chunkZ, ChunkLightData centerData) {
+        HeightMap centerHM = centerData.lightHeightMap;
+        ChunkLightData southData = chunkWorkerCache.getByChunk(chunkX, chunkZ + 1);
+        ChunkLightData westData = chunkWorkerCache.getByChunk(chunkX - 1, chunkZ);
+        ChunkLightData northData = chunkWorkerCache.getByChunk(chunkX, chunkZ - 1);
+        ChunkLightData eastData = chunkWorkerCache.getByChunk(chunkX + 1, chunkZ);
+        if (southData == null || westData == null || northData == null || eastData == null) {
             return;
         }
+        HeightMap southHM = southData.lightHeightMap;
+        HeightMap westHM = westData.lightHeightMap;
+        HeightMap northHM = northData.lightHeightMap;
+        HeightMap eastHM = eastData.lightHeightMap;
 
-        var maxNeighborLightHeight = getMaxNeighborLightHeight(x, z);
-        for (int i = lightHeight; i <= maxNeighborLightHeight; i++) {
-            final int skyLightSourceY = i;
-            skyLightUpdateQueue.trySend(() -> skyLightPropagator.setLightAndPropagate(x, skyLightSourceY, z, 0, 15));
+        short[] columnRanges = new short[512];
+        boolean hasAnySeed = false;
+
+        for (int lx = 0; lx < 16; lx++) {
+            int xOffset = lx << 4;
+            for (int lz = 0; lz < 16; lz++) {
+                int pairBase = (xOffset | lz) << 1;
+                int lightHeight = centerHM.get(lx, lz);
+                if (lightHeight > maxHeight) {
+                    // Mark empty range when the column is blocked all the way to the ceiling.
+                    columnRanges[pairBase] = 1;
+                    columnRanges[pairBase + 1] = 0;
+                    continue;
+                }
+                int southH = lz < 15 ? centerHM.get(lx, lz + 1) : southHM.get(lx, 0);
+                int northH = lz > 0 ? centerHM.get(lx, lz - 1) : northHM.get(lx, 15);
+                int eastH = lx < 15 ? centerHM.get(lx + 1, lz) : eastHM.get(0, lz);
+                int westH = lx > 0 ? centerHM.get(lx - 1, lz) : westHM.get(15, lz);
+                int maxNeighborH = Math.max(Math.max(southH, northH), Math.max(eastH, westH));
+                int endY = Math.min(maxNeighborH, maxHeight);
+                columnRanges[pairBase] = (short) lightHeight;
+                columnRanges[pairBase + 1] = (short) endY;
+                if (lightHeight <= endY) {
+                    hasAnySeed = true;
+                }
+            }
+        }
+
+        if (hasAnySeed) {
+            final int epoch = unloadEpoch;
+            skyLightUpdateQueue.trySend(() -> skyLightPropagator.propagateSkyChunkColumns(chunkX, chunkZ, columnRanges, epoch));
         }
     }
 
     /**
-     * Returns the greatest source height among the four horizontal neighbor
-     * columns. Callers provide available skylight height data for all four
-     * positions; this helper does not load chunks or clamp the selected
-     * height.
+     * Writes the inclusive skylight seed interval for column {@code (x, z)}
+     * into {@code dest} at {@code pairOffset}. Columns blocked above
+     * {@code maxHeight} or missing height data produce an empty interval.
+     */
+    private void writeSkyColumnRange(int x, int z, short[] dest, int pairOffset) {
+        ChunkLightData chunk = chunkWorkerCache.getByBlock(x, z);
+        if (chunk == null) {
+            dest[pairOffset] = 1;
+            dest[pairOffset + 1] = 0;
+            return;
+        }
+        int lightHeight = chunk.lightHeightMap.get(x & 15, z & 15);
+        if (lightHeight > maxHeight) {
+            dest[pairOffset] = 1;
+            dest[pairOffset + 1] = 0;
+            return;
+        }
+        int maxNeighborH = getMaxNeighborLightHeight(x, z);
+        dest[pairOffset] = (short) lightHeight;
+        dest[pairOffset + 1] = (short) Math.min(maxNeighborH, maxHeight);
+    }
+
+    /**
+     * Returns the greatest source height among available horizontal neighbor
+     * columns of {@code (x, z)}, or {@code Integer.MIN_VALUE} when none are
+     * loaded.
      */
     protected int getMaxNeighborLightHeight(int x, int z) {
         int max = Integer.MIN_VALUE;
-        BlockFace[] horizontalBlockFaces = BlockFace.getHorizontalBlockFaces();
-        for (BlockFace face : horizontalBlockFaces) {
-            max = Math.max(max, getLightHeight(x + face.getOffset().x(), z + face.getOffset().z()));
+        for (int dir = 0; dir < 4; dir++) {
+            int nx = x + HORIZONTAL_DX[dir];
+            int nz = z + HORIZONTAL_DZ[dir];
+            ChunkLightData neighbor = chunkWorkerCache.getByBlock(nx, nz);
+            if (neighbor != null) {
+                int h = neighbor.lightHeightMap.get(nx & 15, nz & 15);
+                if (h > max) {
+                    max = h;
+                }
+            }
         }
-
         return max;
     }
 
     /**
      * Returns whether all nine chunk hashes in the surrounding square are
-     * registered. This membership test is a readiness observation rather than
-     * a reservation, so later removal can invalidate the result.
+     * registered in {@code chunkLightData}. This membership test is a readiness
+     * observation rather than a reservation, so later removal can invalidate
+     * the result.
      */
     protected boolean canCalculateLightInChunk(int chunkX, int chunkZ) {
         for (int i = -1; i <= 1; i++) {
             for (int j = -1; j <= 1; j++) {
-                if (!chunks.contains(HashUtils.hashXZ(chunkX + i, chunkZ + j))) {
+                if (!chunkLightData.containsKey(HashUtils.hashXZ(chunkX + i, chunkZ + j))) {
                     return false;
                 }
             }
         }
-
         return true;
     }
 
@@ -621,11 +768,31 @@ public class AllayLightEngine implements LightEngine {
      * Creates zero-valued nibble storage for every section in this dimension.
      */
     protected ChunkSectionNibbleArray[] createNibbleArrays() {
-        ChunkSectionNibbleArray[] nibbleArrays = new ChunkSectionNibbleArray[dimensionType.chunkSectionCount()];
-        for (int i = 0; i < dimensionType.chunkSectionCount(); i++) {
+        ChunkSectionNibbleArray[] nibbleArrays = new ChunkSectionNibbleArray[sectionCount];
+        for (int i = 0; i < sectionCount; i++) {
             nibbleArrays[i] = new ChunkSectionNibbleArray();
         }
         return nibbleArrays;
+    }
+
+    /**
+     * Returns the environmental skylight attenuation for the current world
+     * time and weather, reusing a packed single-word cache across repeated
+     * queries within the same tick and weather state.
+     */
+    protected int getSkylightReduction() {
+        int time = timeSupplier.getAsInt();
+        Weather weather = weatherSupplier.get();
+        long key = ((long) time << 32) | ((long) weather.ordinal() << 16);
+        long cached = cachedSkylightReductionState;
+        if ((cached & ~0xFFFFL) == key) {
+            return (int) (cached & 0xFFFFL);
+        }
+        int reduction = calculateSkylightReduction(time, weather);
+        // Publish time, weather ordinal, and reduction together in one volatile
+        // long so concurrent query threads never observe mismatched fields.
+        cachedSkylightReductionState = key | (reduction & 0xFFFFL);
+        return reduction;
     }
 
     /**
@@ -636,94 +803,80 @@ public class AllayLightEngine implements LightEngine {
      * border array.
      *
      * <p>
-     * Positions below the source height read the cached propagation channel,
-     * requiring a valid stored height and available chunk data. The membership
-     * test does not reserve maps against removal, and neither this lookup nor
-     * the underlying cache establishes a consistent concurrent snapshot.
+     * Queries read {@code chunkLightData} directly without touching any
+     * worker-local cache, avoiding data races with background workers while
+     * still returning a best-effort estimate rather than a snapshot lock.
      */
     @Override
     public int getSkyLight(int x, int y, int z) {
-        if (!dimensionType.hasSkyLight()) {
+        if (!hasSkyLight) {
             return 0;
         }
-
-        if (!chunks.contains(HashUtils.hashXZ(x >> 4, z >> 4))) {
+        ChunkLightData data = chunkLightData.get(HashUtils.hashXZ(x >> 4, z >> 4));
+        if (data == null) {
             // Unregistered chunks use full raw skylight without reading absent
             // border arrays; this fallback is independent of time or weather.
             return 15;
         }
-
-        var lightHeight = getLightHeight(x, z);
-        if (y >= lightHeight) {
+        int lx = x & 15;
+        int lz = z & 15;
+        if (y >= data.lightHeightMap.get(lx, lz)) {
             return 15;
         }
-
-        return getWithoutChunkCheck(skyLightInBorder, x, y, z);
-    }
-
-    /**
-     * Returns the cached first-exposed height for a dimension column. Callers
-     * supply a skylight dimension and available chunk height data; the
-     * one-entry accessor can retain a map removed from the backing store.
-     */
-    protected short getLightHeight(int x, int z) {
-        return lightHeightMapAccessor.get(x, z).get(x & 15, z & 15);
-    }
-
-    /**
-     * Stores the first-exposed height through the last-chunk height-map
-     * accessor. Callers own the chunk update context and provide available
-     * data; this assignment does not queue propagation or invalidate another
-     * accessor's cache.
-     */
-    protected void setLightHeight(int x, int z, short value) {
-        lightHeightMapAccessor.get(x, z).set(x & 15, z & 15, value);
+        return data.skyLightInBorder[(y - minHeight) >> 4].get(lx, y & 15, lz);
     }
 
     /**
      * Returns stored block illumination or zero for an unregistered chunk.
-     * Registered positions require a valid dimension height and available
-     * channel arrays; the lookup does not reserve the chunk against concurrent
-     * removal.
+     * Registered positions require a valid dimension height; lookup reads
+     * {@code chunkLightData} directly without boxing chunk keys.
      */
     @Override
     public int getBlockLight(int x, int y, int z) {
-        return get(blockLight, x, y, z, 0);
+        ChunkLightData data = chunkLightData.get(HashUtils.hashXZ(x >> 4, z >> 4));
+        if (data == null) {
+            return 0;
+        }
+        return data.blockLight[(y - minHeight) >> 4].get(x & 15, y & 15, z & 15);
     }
 
     /**
      * Returns the larger of attenuated skylight and block illumination when
-     * skylight exists. A dimension without sky sources uses block illumination
-     * directly. Environmental reduction affects only the sky component,
-     * preserving the brightness of local block sources at night.
-     *
-     * <p>
-     * The contributing queries read their current data separately rather than
-     * under a common snapshot lock. Callers receive a gameplay estimate from
-     * the currently available channels, and queued updates or chunk removal
-     * can change those channels while the observations are made.
+     * skylight exists, resolving both channels from a single
+     * {@code chunkLightData} lookup. When attenuated skylight already reaches
+     * {@code 15}, block light is skipped immediately.
      */
     @Override
     public int getInternalLight(int x, int y, int z) {
-        return dimensionType.hasSkyLight() ? Math.max(getInternalSkyLight(x, y, z), getBlockLight(x, y, z)) : getBlockLight(x, y, z);
+        if (!hasSkyLight) {
+            return getBlockLight(x, y, z);
+        }
+        int reduction = getSkylightReduction();
+        ChunkLightData data = chunkLightData.get(HashUtils.hashXZ(x >> 4, z >> 4));
+        if (data == null) {
+            return Math.max(0, 15 - reduction);
+        }
+        int lx = x & 15;
+        int lz = z & 15;
+        int rawSky = y >= data.lightHeightMap.get(lx, lz)
+                ? 15
+                : data.skyLightInBorder[(y - minHeight) >> 4].get(lx, y & 15, lz);
+        int internalSky = Math.max(0, rawSky - reduction);
+        if (internalSky == 15) {
+            return 15;
+        }
+        int block = data.blockLight[(y - minHeight) >> 4].get(lx, y & 15, lz);
+        return Math.max(internalSky, block);
     }
 
     /**
-     * Returns raw skylight reduced by the current environmental attenuation
+     * Returns raw skylight reduced by the cached environmental attenuation
      * and clamped at zero. A dimension without skylight returns zero without
-     * consulting the suppliers. This keeps propagation storage independent of
-     * time and weather changes while allowing gameplay queries to reflect
-     * them.
-     *
-     * <p>
-     * The raw light, time, and weather are read separately, so the result does
-     * not promise a jointly captured world snapshot. Callers provide suppliers
-     * returning usable values and account for the same chunk availability
-     * rules as raw skylight lookup.
+     * consulting the environment suppliers.
      */
     @Override
     public int getInternalSkyLight(int x, int y, int z) {
-        return dimensionType.hasSkyLight() ? Math.max(0, getSkyLight(x, y, z) - calculateSkylightReduction(timeSupplier.get(), weatherSupplier.get())) : 0;
+        return hasSkyLight ? Math.max(0, getSkyLight(x, y, z) - getSkylightReduction()) : 0;
     }
 
     /**
@@ -735,12 +888,10 @@ public class AllayLightEngine implements LightEngine {
      * for full calculation.
      *
      * <p>
-     * Ready chunks submit block propagation after material updates. A
-     * dampening change can also alter the source height, requiring old sky
-     * boundary sources in the changed column and its neighbors to be removed
-     * before replacement sources are queued. The separate propagation workers
-     * consume those requests later without a completion future returned to the
-     * caller.
+     * Ready chunks submit one block-light update task after material changes.
+     * A dampening change that shifts the column's skylight height submits one
+     * batched five-column height-range task to clear obsolete sources and
+     * re-seed replacement intervals in a single coordinated propagation pass.
      */
     public void onBlockChange(int x, int y, int z, int le, int ld) {
         if (chunkAndBlockUpdateQueue.isClosed()) {
@@ -752,84 +903,66 @@ public class AllayLightEngine implements LightEngine {
         // rereading whichever block state exists at processing time.
         var packedLightData = packLightData(le, ld);
         chunkAndBlockUpdateQueue.trySend(() -> {
-            var chunkHash = HashUtils.hashXZ(x >> 4, z >> 4);
-            if (!chunks.contains(chunkHash)) {
+            ChunkLightData chunk = chunkWorkerCache.getByBlock(x, z);
+            if (chunk == null) {
                 // Chunk removal can win before this queued change is consumed.
                 // Discard the material update instead of recreating channels for
                 // a chunk that is no longer registered.
                 return;
             }
 
-            var lightDampening = unpackLightDampening(packedLightData);
-            var lightEmissionValue = unpackLightEmission(packedLightData);
-            int oldLightHeight = dimensionType.hasSkyLight() ? getLightHeight(x, z) : 0;
-            var oldBlockDampening = lightDataAccessor.getLightDampening(x, y, z);
-            var oldBlockEmission = lightDataAccessor.getLightEmission(x, y, z);
+            int lightDampeningValue = unpackLightDampening(packedLightData);
+            int lightEmissionValue = unpackLightEmission(packedLightData);
+            int lx = x & 15;
+            int ly = y & 15;
+            int lz = z & 15;
+            int sectionIdx = (y - minHeight) >> 4;
+            int idx = ChunkSectionNibbleArray.calculateIndex(lx, ly, lz);
 
-            if (oldBlockDampening != lightDampening) {
-                setLightDampening(x, y, z, lightDampening);
+            int oldLightHeight = hasSkyLight ? chunk.lightHeightMap.get(lx, lz) : 0;
+            int oldBlockDampening = chunk.lightDampening[sectionIdx].get(idx);
+            int oldBlockEmission = chunk.lightEmission[sectionIdx].get(idx);
+
+            if (oldBlockDampening != lightDampeningValue) {
+                setLightDampening(chunk, lx, y, lz, sectionIdx, idx, lightDampeningValue);
             }
 
             if (oldBlockEmission != lightEmissionValue) {
-                lightDataAccessor.setLightEmission(x, y, z, lightEmissionValue);
+                chunk.lightEmission[sectionIdx].set(idx, lightEmissionValue);
             }
 
             // Keep material changes while a full scan waits for neighbors, but
             // suppress incremental seeds until that scan has been submitted so
             // partial initialization does not add duplicate source work.
-            var chunkLightCalculated = !awaitingLightCalculationChunks.contains(chunkHash);
-            if (!chunkLightCalculated || (oldBlockDampening == lightDampening && oldBlockEmission == lightEmissionValue)) {
+            long chunkHash = HashUtils.hashXZ(x >> 4, z >> 4);
+            boolean chunkLightCalculated = !awaitingLightCalculationChunks.contains(chunkHash);
+            if (!chunkLightCalculated || (oldBlockDampening == lightDampeningValue && oldBlockEmission == lightEmissionValue)) {
                 return;
             }
 
-            blockLightUpdateQueue.trySend(() -> blockLightPropagator.setLightAndPropagate(x, y, z, getBlockLight(x, y, z), lightEmissionValue));
-            if (!dimensionType.hasSkyLight() || oldBlockDampening == lightDampening) {
+            final int epoch = unloadEpoch;
+            blockLightUpdateQueue.trySend(() -> blockLightPropagator.updateFromBlockChange(x, y, z, lightEmissionValue, epoch));
+            if (!hasSkyLight || oldBlockDampening == lightDampeningValue) {
                 // Emission changes affect block illumination only. Sky sources depend
                 // on dampening and source heights, so skip their queue when
                 // the changed material cannot alter that contribution.
                 return;
             }
 
-            var newLightHeight = getLightHeight(x, z);
+            int newLightHeight = chunk.lightHeightMap.get(lx, lz);
             if (newLightHeight == oldLightHeight) {
                 // The column source boundary stayed fixed, but local attenuation
-                // changed. Remove this position's old contribution so surviving
-                // neighboring illumination can refill it with the new dampening.
-                skyLightUpdateQueue.trySend(() -> skyLightPropagator.setLightAndPropagate(x, y, z, lightDataAccessor.getLight(x, y, z), 0));
+                // changed. Let the sky propagator clear or refill this position.
+                skyLightUpdateQueue.trySend(() -> skyLightPropagator.updateFromBlockChange(x, y, z, 0, epoch));
             } else {
-                var min = Math.min(oldLightHeight, newLightHeight);
-                var max = Math.max(oldLightHeight, newLightHeight);
-
-                // A moved height boundary changes horizontal sources in this
-                // column and adjacent columns. Queue their old full-light removal
-                // before replacement boundary seeds so stale paths can be cleared.
-                for (int i = min; i <= max; i++) {
-                    var skyLightSourceY = i;
-                    skyLightUpdateQueue.trySend(() -> {
-                        if (lightDataAccessor.getLight(x, skyLightSourceY, z) == 15) {
-                            skyLightPropagator.setLightAndPropagate(x, skyLightSourceY, z, 15, 0);
-                        }
-                    });
-                    for (var face : BlockFace.getHorizontalBlockFaces()) {
-                        var ox = x + face.getOffset().x();
-                        var oz = z + face.getOffset().z();
-                        skyLightUpdateQueue.trySend(() -> {
-                            if (lightDataAccessor.getLight(ox, skyLightSourceY, oz) == 15) {
-                                skyLightPropagator.setLightAndPropagate(ox, skyLightSourceY, oz, 15, 0);
-                            }
-                        });
-                    }
+                int minY = Math.min(oldLightHeight, newLightHeight);
+                int maxY = Math.max(oldLightHeight, newLightHeight);
+                short[] fiveColumnRanges = new short[10];
+                writeSkyColumnRange(x, z, fiveColumnRanges, 0);
+                for (int dir = 0; dir < 4; dir++) {
+                    writeSkyColumnRange(x + HORIZONTAL_DX[dir], z + HORIZONTAL_DZ[dir], fiveColumnRanges, (dir + 1) << 1);
                 }
-
-                // Source removals precede these new seeds in the sky queue,
-                // allowing propagation to rebuild affected boundaries from the
-                // updated height map rather than retaining obsolete source paths.
-                calculateSkyLightAt(x, z);
-                for (var face : BlockFace.getHorizontalBlockFaces()) {
-                    var neighborX = x + face.getOffset().x();
-                    var neighborZ = z + face.getOffset().z();
-                    calculateSkyLightAt(neighborX, neighborZ);
-                }
+                skyLightUpdateQueue.trySend(() -> skyLightPropagator.updateSkyHeightRange(x, z, minY, maxY, fiveColumnRanges, epoch));
             }
         });
     }
@@ -856,13 +989,15 @@ public class AllayLightEngine implements LightEngine {
         chunkAndBlockUpdateQueue.trySend(() -> {
             chunk.applyOperation(this::addChunk, OperationType.READ, OperationType.NONE);
 
+            int chunkX = chunk.getX();
+            int chunkZ = chunk.getZ();
             // Full seeding reads neighboring material arrays. Wait for the whole
             // surrounding region rather than attempting propagation into chunks
             // whose channels have not yet been registered.
-            if (canCalculateLightInChunk(chunk.getX(), chunk.getZ())) {
-                tryCalculateChunkLightAt(chunk.getX(), chunk.getZ(), null);
+            if (canCalculateLightInChunk(chunkX, chunkZ)) {
+                tryCalculateChunkLightAt(chunkX, chunkZ, null);
             } else {
-                awaitingLightCalculationChunks.add(HashUtils.hashXZ(chunk.getX(), chunk.getZ()));
+                awaitingLightCalculationChunks.add(HashUtils.hashXZ(chunkX, chunkZ));
             }
 
             // This registration can complete a waiting neighbor's surrounding
@@ -874,12 +1009,12 @@ public class AllayLightEngine implements LightEngine {
                         continue;
                     }
 
-                    var neighborChunkHash = HashUtils.hashXZ(chunk.getX() + i, chunk.getZ() + j);
+                    int neighborX = chunkX + i;
+                    int neighborZ = chunkZ + j;
+                    long neighborChunkHash = HashUtils.hashXZ(neighborX, neighborZ);
                     if (awaitingLightCalculationChunks.contains(neighborChunkHash)) {
-                        if (canCalculateLightInChunk(chunk.getX() + i, chunk.getZ() + j)) {
-                            tryCalculateChunkLightAt(chunk.getX() + i, chunk.getZ() + j, () -> {
-                                awaitingLightCalculationChunks.remove(neighborChunkHash);
-                            });
+                        if (canCalculateLightInChunk(neighborX, neighborZ)) {
+                            tryCalculateChunkLightAt(neighborX, neighborZ, () -> awaitingLightCalculationChunks.remove(neighborChunkHash));
                         }
                     }
                 }
@@ -888,17 +1023,16 @@ public class AllayLightEngine implements LightEngine {
     }
 
     /**
-     * Queues removal of registered chunk channels and marks loaded neighbors
-     * for later recalculation. Shutdown admission rejects new requests, while
-     * an accepted task removes maps before its final chunk membership update.
-     * Propagation readers can encounter missing arrays during that interval.
+     * Queues removal of a registered chunk container, advances
+     * {@code unloadEpoch} so downstream caches invalidate stale references,
+     * and marks loaded neighbors for later recalculation. Shutdown admission
+     * rejects new requests.
      *
      * <p>
      * Neighboring loaded chunks lose the complete surrounding region needed
      * for full calculation, so they enter the waiting set and their
-     * block-light arrays are reset. The helper named {@code
-     * resetBlockAndSkyLightInChunk} currently resets only block light;
-     * retained sky border data is not cleared by that call.
+     * block-light arrays are reset while retained sky border storage remains
+     * intact until recalculated.
      */
     public void onChunkUnload(Chunk chunk) {
         if (chunkAndBlockUpdateQueue.isClosed()) {
@@ -906,18 +1040,14 @@ public class AllayLightEngine implements LightEngine {
         }
 
         chunkAndBlockUpdateQueue.trySend(() -> {
-            var hash = HashUtils.hashXZ(chunk.getX(), chunk.getZ());
-            // Remove channel storage before clearing membership. Other workers have
-            // no shared reservation around this sequence and may encounter missing
-            // arrays or retained last-chunk cache references during the transition.
-            lightDampening.remove(hash);
-            lightEmission.remove(hash);
-            blockLight.remove(hash);
-            if (dimensionType.hasSkyLight()) {
-                lightHeightMap.remove(hash);
-                skyLightInBorder.remove(hash);
-            }
-            chunks.remove(hash);
+            int chunkX = chunk.getX();
+            int chunkZ = chunk.getZ();
+            long hash = HashUtils.hashXZ(chunkX, chunkZ);
+            chunkLightData.remove(hash);
+            chunkWorkerCache.invalidate(chunkX, chunkZ);
+            // Advance unloadEpoch after map removal so propagation workers clear
+            // their four-by-four caches before running any subsequent task.
+            unloadEpoch++;
             awaitingLightCalculationChunks.remove(hash);
 
             // Loaded neighbors now lack a complete surrounding region. Mark them
@@ -929,26 +1059,15 @@ public class AllayLightEngine implements LightEngine {
                         continue;
                     }
 
-                    var neighborChunkHash = HashUtils.hashXZ(chunk.getX() + i, chunk.getZ() + j);
-                    if (chunks.contains(neighborChunkHash) && !awaitingLightCalculationChunks.contains(neighborChunkHash)) {
+                    long neighborChunkHash = HashUtils.hashXZ(chunkX + i, chunkZ + j);
+                    ChunkLightData neighborData = chunkLightData.get(neighborChunkHash);
+                    if (neighborData != null && !awaitingLightCalculationChunks.contains(neighborChunkHash)) {
                         awaitingLightCalculationChunks.add(neighborChunkHash);
-                        resetBlockAndSkyLightInChunk(neighborChunkHash);
+                        neighborData.resetBlockLight();
                     }
                 }
             }
         });
-    }
-
-    /**
-     * Resets the registered chunk's block-light arrays without clearing
-     * skylight border storage. Callers supply existing block-light channel
-     * data and serialize the reset with chunk decisions; the method name does
-     * not imply a sky-channel reset.
-     */
-    protected void resetBlockAndSkyLightInChunk(long hash) {
-        for (var array : blockLight.get(hash)) {
-            array.reset();
-        }
     }
 
     /**
@@ -963,94 +1082,45 @@ public class AllayLightEngine implements LightEngine {
     }
 
     /**
-     * Reads a channel value or returns {@code defaultValue} for an
-     * unregistered chunk. Registered reads require an in-range height and
-     * available arrays; membership does not lock the map against concurrent
-     * removal.
+     * Stores four-bit material dampening into {@code chunk} and updates the
+     * column's skylight source height when skylight exists. Removing dampening
+     * at or below the current source boundary scans downward from
+     * {@code min(currentLightHeight - 1, maxHeight)}, skipping empty sections
+     * in constant time; adding a blocker at or above the current height raises
+     * the boundary to {@code y + 1}.
      */
-    protected int get(NonBlockingHashMapLong<ChunkSectionNibbleArray[]> target, int x, int y, int z, int defaultValue) {
-        var hash = HashUtils.hashXZ(x >> 4, z >> 4);
-        if (!chunks.contains(hash)) {
-            return defaultValue;
-        }
-        var array = target.get(hash);
-        return array[(y - dimensionType.getMinHeight()) >> 4].get(x & 15, y & 15, z & 15);
-    }
-
-    /**
-     * Reads a channel value without checking chunk registration or height
-     * bounds. Callers provide available section arrays and a valid dimension
-     * height; missing or removed data can fail during lookup.
-     */
-    protected int getWithoutChunkCheck(NonBlockingHashMapLong<ChunkSectionNibbleArray[]> target, int x, int y, int z) {
-        var hash = HashUtils.hashXZ(x >> 4, z >> 4);
-        var array = target.get(hash);
-        return array[(y - dimensionType.getMinHeight()) >> 4].get(x & 15, y & 15, z & 15);
-    }
-
-    /**
-     * Stores a four-bit channel value only while its chunk appears registered.
-     * Callers supply {@code value} from {@code 0} through {@code 15}, an
-     * in-range height, and available arrays; concurrent removal after the
-     * membership check can still invalidate the write.
-     */
-    protected void set(NonBlockingHashMapLong<ChunkSectionNibbleArray[]> target, int x, int y, int z, int value) {
-        var hash = HashUtils.hashXZ(x >> 4, z >> 4);
-        if (!chunks.contains(hash)) {
-            return;
-        }
-        var array = target.get(hash);
-        array[(y - dimensionType.getMinHeight()) >> 4].set(x & 15, y & 15, z & 15, value);
-    }
-
-    /**
-     * Stores a channel value without checking chunk registration or height
-     * bounds. Callers supply available arrays, a valid dimension height, and
-     * {@code value} from {@code 0} through {@code 15}, while coordinating
-     * writes with the channel consumer.
-     */
-    protected void setWithoutChunkCheck(NonBlockingHashMapLong<ChunkSectionNibbleArray[]> target, int x, int y, int z, int value) {
-        var hash = HashUtils.hashXZ(x >> 4, z >> 4);
-        var array = target.get(hash);
-        array[(y - dimensionType.getMinHeight()) >> 4].set(x & 15, y & 15, z & 15, value);
-    }
-
-    /**
-     * Stores four-bit material dampening and updates the column's skylight
-     * source height when skylight exists. Callers keep {@code value} from
-     * {@code 0} through {@code 15}. Removing dampening at or below the current
-     * source boundary scans downward for the next blocking material; adding a
-     * boundary at or above the previous height raises it above that block.
-     *
-     * <p>
-     * The scan reads material data from the current recorded height and
-     * retains the dimension minimum when no blocker is found. This helper
-     * updates the height map only; {@code onBlockChange} separately compares
-     * old and new heights to schedule source removal and repropagation.
-     * Callers provide available channel data and account for the scan's
-     * unvalidated starting height.
-     */
-    protected void setLightDampening(int x, int y, int z, int value) {
-        setWithoutChunkCheck(lightDampening, x, y, z, value);
-        if (!dimensionType.hasSkyLight()) {
+    protected void setLightDampening(ChunkLightData chunk, int lx, int y, int lz, int sectionIdx, int idx, int value) {
+        chunk.lightDampening[sectionIdx].set(idx, value);
+        if (!hasSkyLight) {
             return;
         }
 
         // A column's first exposed height follows its highest dampening block.
         // Recompute after removal or raise the boundary after a new blocker;
         // source propagation remains a separate queued decision.
-        var currentLightHeight = getLightHeight(x, z);
+        int currentLightHeight = chunk.lightHeightMap.get(lx, lz);
         if (value == 0 && currentLightHeight >= y + 1) {
-            short newLightHeight = (short) dimensionType.getMinHeight();
-            for (short i = currentLightHeight; i >= dimensionType.getMinHeight(); i--) {
-                if (lightDataAccessor.getLightDampening(x, i, z) != 0) {
-                    newLightHeight = (short) (i + 1);
-                    break;
+            short newLightHeight = (short) minHeight;
+            int startY = Math.min(currentLightHeight - 1, maxHeight);
+            int scanSection = (startY - minHeight) >> 4;
+            int ly = startY & 15;
+            outer:
+            while (scanSection >= 0) {
+                ChunkSectionNibbleArray dampSection = chunk.lightDampening[scanSection];
+                if (!dampSection.isEmpty()) {
+                    for (; ly >= 0; ly--) {
+                        if (dampSection.get(lx, ly, lz) != 0) {
+                            newLightHeight = (short) (((minSectionY + scanSection) << 4) + ly + 1);
+                            break outer;
+                        }
+                    }
                 }
+                scanSection--;
+                ly = 15;
             }
-            setLightHeight(x, z, newLightHeight);
-        } else if (currentLightHeight <= y) {
-            setLightHeight(x, z, (short) (y + 1));
+            chunk.lightHeightMap.set(lx, lz, newLightHeight);
+        } else if (value != 0 && currentLightHeight <= y) {
+            chunk.lightHeightMap.set(lx, lz, (short) (y + 1));
         }
     }
 }
