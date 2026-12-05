@@ -175,6 +175,7 @@ public class BlockRedstoneComparatorBaseComponentImpl extends BlockRedstoneDiode
         // Stable powered output needs no notification; reporting it again can
         // sustain feedback between comparators whose values have already settled.
         } else if (powered && output != currentOutput) {
+            callRedstoneEvent(block, currentOutput, output);
             blockEntity.setOutputSignal(output);
             notifyOutputNeighbors(block);
         }

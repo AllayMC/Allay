@@ -11,6 +11,7 @@ import org.allaymc.api.block.type.BlockType;
 import org.allaymc.api.block.type.BlockTypes;
 import org.allaymc.api.blockentity.interfaces.BlockEntityChest;
 import org.allaymc.api.container.Container;
+import org.allaymc.api.eventbus.event.block.BlockRedstoneEvent;
 import org.allaymc.server.block.component.BlockBaseComponentImpl;
 import org.allaymc.server.component.annotation.Dependency;
 
@@ -97,24 +98,54 @@ public class BlockTrappedChestBaseComponentImpl extends BlockBaseComponentImpl {
     }
 
     /**
-     * Registers surrounding-block updates for container open and close
-     * notifications. Both the chest's own container and its distinct combined view
-     * receive listeners; this method registers callbacks on each call without
-     * retaining removal handles.
+     * Registers redstone and neighbor notifications for both the chest's own
+     * container and its combined view.
      */
     protected void setupContainerListeners(BlockEntityChest chest, Block block) {
-        var pos = block.getPosition();
-        var dimension = block.getDimension();
-
         Container container = chest.getContainer();
-        container.addOpenListener(viewer -> dimension.updateAround(pos));
-        container.addCloseListener(viewer -> dimension.updateAround(pos));
+        registerContainerListeners(chest, block, container, false);
 
         Container doubleContainer = chest.getDoubleChestContainer();
         if (doubleContainer != container) {
-            doubleContainer.addOpenListener(viewer -> dimension.updateAround(pos));
-            doubleContainer.addCloseListener(viewer -> dimension.updateAround(pos));
+            registerContainerListeners(chest, block, doubleContainer, true);
         }
+    }
+
+    /**
+     * Registers callbacks for viewer membership changes in the supplied container.
+     *
+     * @param combined whether this is the combined double-chest container
+     */
+    protected void registerContainerListeners(BlockEntityChest chest, Block block, Container container, boolean combined) {
+        container.addOpenListener(viewer -> onViewerChanged(chest, block, container, combined, true));
+        container.addCloseListener(viewer -> onViewerChanged(chest, block, container, combined, false));
+    }
+
+    /**
+     * Dispatches a redstone event when the active container's viewer count
+     * changes its redstone output.
+     *
+     * <p>
+     * Container listeners execute after viewer membership has changed.
+     * Therefore, opening subtracts one to obtain the previous count, while
+     * closing adds one to reconstruct it.
+     */
+    protected void onViewerChanged(BlockEntityChest chest, Block block, Container container, boolean combined, boolean opened) {
+        boolean activeContainer = chest.isPaired() == combined;
+
+        if (activeContainer) {
+            int viewerCount = container.getViewers().size();
+            int oldViewerCount = opened ? viewerCount - 1 : viewerCount + 1;
+            int oldCurrent = Math.min(oldViewerCount, MAX_REDSTONE_POWER);
+            int newCurrent = Math.min(viewerCount, MAX_REDSTONE_POWER);
+
+            if (oldCurrent != newCurrent) {
+                var currentBlock = new Block(block.getDimension(), block.getPosition());
+                new BlockRedstoneEvent(currentBlock, oldCurrent, newCurrent).call();
+            }
+        }
+
+        block.getDimension().updateAround(block.getPosition());
     }
 
     /**

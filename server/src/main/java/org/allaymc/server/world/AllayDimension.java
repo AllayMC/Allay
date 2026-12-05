@@ -14,6 +14,7 @@ import org.allaymc.api.entity.interfaces.EntityPlayer;
 import org.allaymc.api.entity.type.EntityTypes;
 import org.allaymc.api.eventbus.event.block.BlockBreakEvent;
 import org.allaymc.api.eventbus.event.block.BlockPlaceEvent;
+import org.allaymc.api.eventbus.event.block.BlockRedstoneEvent;
 import org.allaymc.api.eventbus.event.world.LightningStrikeEvent;
 import org.allaymc.api.item.ItemStack;
 import org.allaymc.api.math.position.Position3i;
@@ -452,6 +453,7 @@ public class AllayDimension implements Dimension {
 
         var blockPos = new Position3i(x, y, z, this);
         var oldBlock = new Block(oldBlockState, blockPos, layer);
+        int oldCurrent = layer == 0 ? getRedstoneCurrent(oldBlock) : 0;
         if (callBlockBehavior) {
             // Remove the old block entity before placement creates the replacement.
             // Reversing these callbacks can leave a block entity whose type
@@ -460,6 +462,14 @@ public class AllayDimension implements Dimension {
             blockState.getBehavior().onPlace(oldBlock, blockState, placementInfo);
         }
         chunk.setBlockState(xIndex, y, zIndex, blockState, layer, send);
+        if (layer == 0) {
+            var newBlock = new Block(blockState, blockPos, layer);
+            int newCurrent = getRedstoneCurrent(newBlock);
+
+            if (oldCurrent != newCurrent) {
+                new BlockRedstoneEvent(newBlock, oldCurrent, newCurrent).call();
+            }
+        }
 
         // Points of interest describe main-layer blocks. Updating their index
         // after the block write keeps later searches aligned with the stored
@@ -819,5 +829,17 @@ public class AllayDimension implements Dimension {
     @Override
     public String toString() {
         return "world=" + this.world.getName() + " dimension=" + this.dimensionType.getIdentifier();
+    }
+
+    private static int getRedstoneCurrent(Block block) {
+        var behavior = block.getBlockState().getBehavior();
+        int current = 0;
+
+        for (BlockFace face : BlockFace.VALUES) {
+            current = Math.max(current, behavior.getWeakPower(block, face));
+            current = Math.max(current, behavior.getStrongPower(block, face));
+        }
+
+        return current;
     }
 }

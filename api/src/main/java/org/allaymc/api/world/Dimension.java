@@ -14,6 +14,7 @@ import org.allaymc.api.entity.EntityInitInfo;
 import org.allaymc.api.entity.interfaces.EntityPlayer;
 import org.allaymc.api.entity.interfaces.EntityXpOrb;
 import org.allaymc.api.entity.type.EntityTypes;
+import org.allaymc.api.eventbus.event.block.BlockRedstoneEvent;
 import org.allaymc.api.eventbus.event.world.LightningStrikeEvent;
 import org.allaymc.api.item.ItemStack;
 import org.allaymc.api.math.position.Position3i;
@@ -796,7 +797,29 @@ public interface Dimension extends TaskCreator {
             return;
         }
 
+        var blockPos = new Position3i(x, y, z, this);
+        var oldBlock = new Block(oldBlockState, blockPos, layer);
+        int oldCurrent = layer == 0 ? getRedstoneCurrent(oldBlock) : 0;
         chunk.setBlockState(xIndex, y, zIndex, newBlockState, layer);
+        if (layer == 0) {
+            var newBlock = new Block(newBlockState, blockPos, layer);
+            int newCurrent = getRedstoneCurrent(newBlock);
+            if (oldCurrent != newCurrent) {
+                new BlockRedstoneEvent(newBlock, oldCurrent, newCurrent).call();
+            }
+        }
+    }
+
+    private static int getRedstoneCurrent(Block block) {
+        var behavior = block.getBlockState().getBehavior();
+        int current = 0;
+
+        for (BlockFace face : BlockFace.VALUES) {
+            current = Math.max(current, behavior.getWeakPower(block, face));
+            current = Math.max(current, behavior.getStrongPower(block, face));
+        }
+
+        return current;
     }
 
     /**
