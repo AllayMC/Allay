@@ -10,6 +10,7 @@ import org.allaymc.api.entity.interfaces.EntityArrow;
 import org.allaymc.api.entity.interfaces.EntityProjectile;
 import org.allaymc.api.entity.interfaces.EntitySmallFireball;
 import org.allaymc.api.entity.interfaces.EntityThrownTrident;
+import org.allaymc.api.eventbus.event.block.BlockRedstoneEvent;
 import org.allaymc.server.block.component.BlockBaseComponentImpl;
 import org.allaymc.server.component.annotation.Dependency;
 import org.joml.Vector3dc;
@@ -206,6 +207,7 @@ public class BlockTargetBaseComponentImpl extends BlockBaseComponentImpl {
         var pos = block.getPosition();
         var blockEntity = blockEntityHolderComponent.getBlockEntity(pos);
         int previousPower = blockEntity.getActivePower();
+        callRedstoneEvent(block, previousPower, power);
 
         var updateManager = dimension.getBlockUpdateManager();
         // The chunk scheduler keeps one entry per position, so this request
@@ -227,10 +229,17 @@ public class BlockTargetBaseComponentImpl extends BlockBaseComponentImpl {
     protected void deactivatePower(Block block) {
         var blockEntity = blockEntityHolderComponent.getBlockEntity(block.getPosition());
         int currentPower = blockEntity.getActivePower();
+        callRedstoneEvent(block, currentPower, 0);
         blockEntity.setActivePower(0);
 
         if (currentPower != 0) {
             block.getDimension().updateAround(block.getPosition());
+        }
+    }
+
+    protected void callRedstoneEvent(Block block, int oldCurrent, int newCurrent) {
+        if (oldCurrent != newCurrent) {
+            new BlockRedstoneEvent(block, oldCurrent, newCurrent).call();
         }
     }
 

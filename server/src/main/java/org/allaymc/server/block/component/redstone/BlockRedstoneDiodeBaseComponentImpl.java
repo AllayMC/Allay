@@ -8,6 +8,7 @@ import org.allaymc.api.block.property.enums.MinecraftCardinalDirection;
 import org.allaymc.api.block.type.BlockState;
 import org.allaymc.api.block.type.BlockType;
 import org.allaymc.api.block.type.BlockTypes;
+import org.allaymc.api.eventbus.event.block.BlockRedstoneEvent;
 import org.allaymc.api.math.position.Position3i;
 import org.allaymc.api.world.Dimension;
 import org.allaymc.server.block.component.BlockBaseComponentImpl;
@@ -374,5 +375,11 @@ public abstract class BlockRedstoneDiodeBaseComponentImpl extends BlockBaseCompo
      */
     protected boolean canSupportRedstoneDiode(BlockState blockState) {
         return blockState.getBlockStateData().collisionShape().isFull(BlockFace.UP);
+    }
+
+    protected void callRedstoneEvent(Block block, int oldCurrent, int newCurrent) {
+        if (oldCurrent != newCurrent) {
+            new BlockRedstoneEvent(block, oldCurrent, newCurrent).call();
+        }
     }
 }
