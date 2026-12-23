@@ -535,6 +535,10 @@ public class ServerSettings extends OkaeriConfig {
     @Accessors(fluent = true)
     public static class EntitySettings extends OkaeriConfig {
 
+        @Comment("Whether entity AI is enabled.")
+        @CustomKey("enable-entity-ai")
+        private boolean enableEntityAI = true;
+
         /** Shared entity physics tuning section. */
         @Comment("Entity physics engine settings")
         @Comment("Do not change them if you don't know what you are doing!")
