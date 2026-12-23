@@ -6,6 +6,7 @@ import org.allaymc.api.entity.ai.behaviorgroup.BehaviorGroup;
 import org.allaymc.api.entity.component.EntityAIComponent;
 import org.allaymc.api.entity.interfaces.EntityIntelligent;
 import org.allaymc.api.eventbus.EventHandler;
+import org.allaymc.server.AllayServer;
 import org.allaymc.server.component.annotation.ComponentObject;
 import org.allaymc.server.component.ComponentLifecycle;
 import org.allaymc.server.entity.ai.behaviorgroup.BehaviorGroupImpl;
@@ -76,7 +77,7 @@ public class EntityAIComponentImpl implements EntityAIComponent, ComponentLifecy
      */
     @EventHandler
     protected void onParallelTick(CEntityParallelTickEvent event) {
-        if (!thisEntity.isImmobile() && thisEntity.isAlive()) {
+        if (!thisEntity.isImmobile() && thisEntity.isAlive() && AllayServer.getSettings().entitySettings().enableEntityAI()) {
             behaviorGroup.tick();
         }
     }
